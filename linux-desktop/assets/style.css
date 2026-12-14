@@ -1,0 +1,45 @@
+.app {
+  background-color: #f3f7f5;
+  color: #142420;
+  font-family: "Inter", "Sans";
+  font-size: 14px;
+}
+.title { font-size: 25px; font-weight: 700; }
+.section { color: #106357; font-weight: 700; }
+.package { font-size: 17px; font-weight: 700; }
+.arrow { color: #106357; font-size: 25px; }
+.tabs button { background-image: none; background-color: #ffffff; color: #142420; text-shadow: none; }
+.tabs button:checked { background-color: #106357; color: #ffffff; }
+.muted { color: #4b5f58; }
+.error { color: #9c2c24; font-weight: 700; }
+.card, button.card-button {
+  background-image: none;
+  background-color: #ffffff;
+  border: 1px solid #d8e3dd;
+  border-radius: 12px;
+  box-shadow: none;
+  color: #142420;
+  padding: 13px 15px;
+}
+button.card-button:hover, button.firmware-row:hover {
+  background-color: #e6f2ed;
+}
+button.firmware-row {
+  background-image: none;
+  background-color: #f5f8f6;
+  border: 1px solid #d8e3dd;
+  border-radius: 8px;
+  box-shadow: none;
+  color: #142420;
+  padding: 8px 12px;
+}
+button.firmware-row.selected { border-color: #106357; background-color: #e6f2ed; }
+button.primary:not(:disabled), switch:checked {
+  background-image: none;
+  background-color: #106357;
+  color: #ffffff;
+  text-shadow: none;
+}
+.history-row { padding-top: 8px; border-top: 1px solid #d8e3dd; }
+textview.console, textview.console text { background-color: #11211d; color: #def5e9; }
+progressbar progress { background-image: none; background-color: #106357; }

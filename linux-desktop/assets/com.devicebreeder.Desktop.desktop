@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=DeviceBreeder
+Comment=Flash and monitor ESP32 boards over USB
+Exec=devicebreeder-desktop
+Icon=com.devicebreeder.Desktop
+Terminal=false
+Categories=Development;Electronics;
+StartupNotify=true
+StartupWMClass=devicebreeder-desktop
