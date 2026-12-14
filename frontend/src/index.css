@@ -1,0 +1,69 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    --background: 240 10% 4%;
+    --foreground: 0 0% 98%;
+    --card: 240 8% 9%;
+    --card-foreground: 0 0% 98%;
+    --primary: 0 0% 96%;
+    --primary-foreground: 240 10% 8%;
+    --secondary: 240 6% 18%;
+    --secondary-foreground: 0 0% 98%;
+    --muted: 240 6% 15%;
+    --muted-foreground: 240 5% 65%;
+    --accent: 221 83% 53%;
+    --accent-foreground: 210 40% 98%;
+    --destructive: 346 77% 49%;
+    --destructive-foreground: 0 0% 98%;
+    --border: 240 5% 22%;
+    --input: 240 6% 19%;
+    --ring: 221 83% 53%;
+    --radius: 0.7rem;
+  }
+
+  * {
+    @apply border-border;
+  }
+
+  body {
+    @apply bg-background text-foreground antialiased;
+    background-image:
+      radial-gradient(circle at 0% 0%, rgba(37, 99, 235, 0.18), transparent 26%),
+      radial-gradient(circle at 100% 0%, rgba(59, 130, 246, 0.12), transparent 23%),
+      linear-gradient(180deg, #09090b, #0f1014 46%, #131826);
+    min-height: 100vh;
+  }
+
+  html {
+    scrollbar-gutter: stable;
+  }
+
+  body::before {
+    content: "";
+    position: fixed;
+    inset: 0;
+    pointer-events: none;
+    background-image:
+      linear-gradient(rgba(255, 255, 255, 0.015) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(255, 255, 255, 0.015) 1px, transparent 1px);
+    background-size: 24px 24px;
+    mask-image: linear-gradient(180deg, rgba(0, 0, 0, 0.72), transparent 94%);
+  }
+}
+
+@layer components {
+  .db-shell {
+    @apply relative mx-auto w-full max-w-[1500px] p-4 md:p-5;
+  }
+
+  .db-card {
+    @apply rounded-lg border bg-card/95 shadow-2xl;
+  }
+
+  .db-muted {
+    @apply text-xs text-muted-foreground;
+  }
+}

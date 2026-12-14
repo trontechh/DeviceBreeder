@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "devicebreeder"
+version = "0.2.0"
+description = "Multi-device ESP32 firmware flasher with a real-time web UI"
+readme = "README.md"
+requires-python = ">=3.10"
+authors = [{ name = "OpenAI" }]
+dependencies = [
+  "fastapi>=0.115,<1.0",
+  "uvicorn[standard]>=0.30,<1.0",
+  "pyserial>=3.5",
+  "esptool>=5.0",
+]
+
+[project.scripts]
+devicebreeder = "devicebreeder.__main__:main"
+
+[tool.setuptools]
+include-package-data = true
+
+[tool.setuptools.packages.find]
+include = ["devicebreeder", "devicebreeder.*"]
+namespaces = false
+
+[tool.setuptools.package-data]
+devicebreeder = ["static/*", "static/dist/*", "static/dist/assets/*"]

@@ -1,0 +1,300 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>DeviceBreeder</title>
+  <link rel="stylesheet" href="/static/app.css" />
+</head>
+<body>
+  <a class="skip-link" href="#workspaceMain">Skip to workspace</a>
+
+  <div class="shell">
+    <header class="app-header">
+      <section class="hero panel-surface card">
+        <div class="brand-mark" id="brandMark" aria-hidden="true">
+          <span id="brandFallback">PT</span>
+          <img id="brandLogo" alt="PrimivTech logo" hidden />
+        </div>
+        <div class="hero-copy">
+          <div class="eyebrow">PrimivTech Device Console</div>
+          <div class="title-row">
+            <div class="company" id="companyName">PrimivTech</div>
+            <h1 class="app-title" id="appName">DeviceBreeder</h1>
+          </div>
+          <p class="subtitle">
+            Flash ESP32-family devices locally, monitor serial output, and manage firmware packages from one responsive operator workspace.
+          </p>
+          <div class="header-badges">
+            <div class="badge neutral" id="healthBadge" role="status" aria-live="polite">Health</div>
+            <div class="badge neutral" id="watcherBadge" role="status" aria-live="polite">Watcher</div>
+            <div class="badge neutral" id="wsBadge" role="status" aria-live="polite">WebSocket</div>
+            <div class="badge neutral" id="packageHeaderBadge" role="status" aria-live="polite">Package not selected</div>
+          </div>
+        </div>
+      </section>
+
+      <section class="summary-card panel-surface card" aria-label="Workspace summary">
+        <div class="summary-head">
+          <div>
+            <h2>Selected Package</h2>
+            <div class="summary-title" id="headerPackageName">No package selected</div>
+            <div class="summary-subtitle" id="headerPackageMeta">Open the Firmware tab to scan and select a package.</div>
+          </div>
+          <div class="small-text" id="generatedAt">Last update: -</div>
+        </div>
+        <div class="metrics">
+          <div class="metric">
+            <div class="metric-label">Connected</div>
+            <div class="metric-value" id="metricConnected">0</div>
+          </div>
+          <div class="metric">
+            <div class="metric-label">Flashing</div>
+            <div class="metric-value" id="metricFlashing">0</div>
+          </div>
+          <div class="metric">
+            <div class="metric-label">Completed</div>
+            <div class="metric-value" id="metricCompleted">0</div>
+          </div>
+          <div class="metric">
+            <div class="metric-label">Monitors</div>
+            <div class="metric-value" id="metricMonitors">0</div>
+          </div>
+        </div>
+      </section>
+    </header>
+
+    <nav class="workspace-tabs panel-surface card" aria-label="Workspace views">
+      <div class="tab-list tabs-list" role="tablist" aria-label="DeviceBreeder views">
+        <button id="tabButtonDashboard" class="tab-button tabs-trigger" type="button" role="tab" aria-selected="true" aria-controls="tab-dashboard" data-tab="dashboard">
+          Dashboard
+        </button>
+        <button id="tabButtonFirmware" class="tab-button tabs-trigger" type="button" role="tab" aria-selected="false" aria-controls="tab-firmware" tabindex="-1" data-tab="firmware">
+          Firmware
+        </button>
+      </div>
+    </nav>
+
+    <main id="workspaceMain" class="workspace">
+      <section id="tab-dashboard" class="tab-panel" role="tabpanel" aria-labelledby="tabButtonDashboard">
+        <div class="dashboard-grid">
+          <div class="dashboard-main">
+            <section class="panel panel-surface card">
+              <div class="panel-header">
+                <div>
+                  <h2 class="panel-title">Connected Devices</h2>
+                  <div class="panel-subtitle">Active ports, flash state, selected package, and direct device actions.</div>
+                </div>
+              </div>
+
+              <div class="toolbar">
+                <button class="btn-primary" id="flashAllBtn">Flash All Ready</button>
+                <button class="btn-secondary" id="retryFailedBtn">Retry Failed</button>
+                <button class="btn-secondary" id="refreshUsbBtn">Refresh USB Scan</button>
+                <button class="btn-secondary" id="clearCompletedBtn">Clear Completed</button>
+                <button class="btn-secondary" id="removeDisconnectedBtn">Remove Disconnected</button>
+                <button class="btn-danger" id="clearAllBtn">Clear All Devices</button>
+                <button class="btn-secondary" id="startWatcherBtn">Start Watcher</button>
+                <button class="btn-secondary" id="stopWatcherBtn">Stop Watcher</button>
+              </div>
+
+              <div class="table-shell">
+                <table>
+                  <caption class="sr-only">Connected devices and flashing state</caption>
+                  <thead>
+                    <tr>
+                      <th>Port</th>
+                      <th>Chip / MAC</th>
+                      <th>Package</th>
+                      <th>State</th>
+                      <th>Progress</th>
+                      <th>Latest Message</th>
+                      <th>Last Result</th>
+                      <th>Monitor</th>
+                      <th>Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody id="devicesBody"></tbody>
+                </table>
+              </div>
+
+              <div class="device-detail" id="deviceDetailPane"></div>
+            </section>
+
+            <section class="panel panel-surface card">
+              <div class="panel-header">
+                <div>
+                  <h2 class="panel-title">Serial Monitor</h2>
+                  <div class="panel-subtitle">Open the monitor for the selected device. Flashing closes the monitor first to avoid COM-port conflicts.</div>
+                </div>
+                <div class="badge neutral" id="monitorStatusBadge" role="status" aria-live="polite">No device selected</div>
+              </div>
+
+              <div class="monitor-toolbar">
+                <div class="btn-row">
+                  <button class="btn-primary" id="openMonitorBtn">Open Monitor</button>
+                  <button class="btn-secondary" id="closeMonitorBtn">Close Monitor</button>
+                  <button class="btn-secondary" id="clearMonitorBtn">Clear Monitor</button>
+                </div>
+                <div class="toggle-row">
+                  <label for="monitorBaud">Baud</label>
+                  <select id="monitorBaud">
+                    <option value="9600">9600</option>
+                    <option value="57600">57600</option>
+                    <option value="115200" selected>115200</option>
+                    <option value="230400">230400</option>
+                    <option value="460800">460800</option>
+                    <option value="921600">921600</option>
+                  </select>
+                  <label class="inline-check"><input id="monitorAutoscroll" type="checkbox" checked /> Auto-scroll</label>
+                </div>
+              </div>
+
+              <div class="small-text monitor-target" id="monitorTargetText">Select a device row to monitor serial output.</div>
+              <div class="log-box" id="monitorBox" aria-live="polite">No monitor output yet.</div>
+            </section>
+          </div>
+
+          <aside class="dashboard-sidebar">
+            <section class="panel panel-surface card sidebar-panel">
+              <div class="panel-header">
+                <div>
+                  <h2 class="panel-title">Activity Log</h2>
+                  <div class="panel-subtitle">Package, device, flash, and monitor events streamed from the backend.</div>
+                </div>
+              </div>
+              <div class="activity-list" id="activityList" aria-live="polite"></div>
+            </section>
+          </aside>
+        </div>
+      </section>
+
+      <section id="tab-firmware" class="tab-panel" role="tabpanel" aria-labelledby="tabButtonFirmware" hidden>
+        <div class="firmware-grid">
+          <section class="panel panel-surface card">
+            <div class="panel-header">
+              <div>
+                <h2 class="panel-title">Firmware Library</h2>
+                <div class="panel-subtitle">Scan for packages, validate manifests, and choose the package used by the dashboard.</div>
+              </div>
+              <div class="badge neutral" id="packageCountBadge">0 packages</div>
+            </div>
+
+            <div class="field-grid block-gap">
+              <div class="field span-8">
+                <label for="scanDir">Package scan directory</label>
+                <input id="scanDir" placeholder="C:\firmware\packages" />
+              </div>
+              <div class="field span-4">
+                <label>&nbsp;</label>
+                <button class="btn-primary" id="scanPackagesBtn">Scan Packages</button>
+              </div>
+            </div>
+
+            <div class="package-list" id="packageList"></div>
+          </section>
+
+          <div class="firmware-side">
+            <section class="panel panel-surface card">
+              <div class="panel-header tight">
+                <div>
+                  <h2 class="panel-title">Selected Firmware</h2>
+                  <div class="panel-subtitle">Validation state, esptool settings, and flash addresses for the active package.</div>
+                </div>
+              </div>
+              <div id="packageDetailPane"></div>
+            </section>
+
+            <section class="panel panel-surface card">
+              <div class="panel-header tight">
+                <div>
+                  <h2 class="panel-title">Create From PlatformIO</h2>
+                  <div class="panel-subtitle">Build a DeviceBreeder package directly from a PlatformIO environment.</div>
+                </div>
+              </div>
+              <div class="field-grid">
+                <div class="field span-6">
+                  <label for="createProjectDir">Project directory</label>
+                  <input id="createProjectDir" placeholder="C:\projects\my-esp32-app" />
+                </div>
+                <div class="field span-3">
+                  <label for="createEnvironment">Environment</label>
+                  <input id="createEnvironment" placeholder="esp32s3" />
+                </div>
+                <div class="field span-3">
+                  <label for="createChip">Target chip</label>
+                  <select id="createChip">
+                    <option value="auto">Auto-detect from build</option>
+                    <option value="esp32">ESP32</option>
+                    <option value="esp32s3">ESP32-S3</option>
+                  </select>
+                </div>
+                <div class="field span-3">
+                  <label for="createVersion">Version</label>
+                  <input id="createVersion" placeholder="2026.04.14" />
+                </div>
+                <div class="field span-6">
+                  <label for="createName">Package name</label>
+                  <input id="createName" placeholder="warehouse-s3" />
+                </div>
+                <div class="field span-6">
+                  <label for="createOutputDir">Output folder</label>
+                  <input id="createOutputDir" placeholder="C:\firmware\packages\warehouse-s3" />
+                </div>
+                <div class="field span-12">
+                  <button class="btn-accent" id="createPackageBtn">Create PlatformIO Package</button>
+                </div>
+              </div>
+            </section>
+
+            <section class="panel panel-surface card">
+              <div class="panel-header tight">
+                <div>
+                  <h2 class="panel-title">Runtime Settings</h2>
+                  <div class="panel-subtitle">Persisted flashing, scan, and branding settings for this workstation.</div>
+                </div>
+              </div>
+              <div class="field-grid">
+                <div class="field span-3">
+                  <label for="maxParallel">Max parallel</label>
+                  <input id="maxParallel" type="number" min="1" max="64" />
+                </div>
+                <div class="field span-3">
+                  <label for="pollInterval">Poll interval (s)</label>
+                  <input id="pollInterval" type="number" min="0.25" max="10" step="0.25" />
+                </div>
+                <div class="field span-3">
+                  <label for="baudOverride">Flash baud override</label>
+                  <input id="baudOverride" type="number" min="1200" max="4000000" placeholder="Use package default" />
+                </div>
+                <div class="field span-3">
+                  <label for="defaultMonitorBaud">Default monitor baud</label>
+                  <input id="defaultMonitorBaud" type="number" min="1200" max="4000000" />
+                </div>
+                <div class="field span-9">
+                  <label for="logoPath">Custom logo path</label>
+                  <input id="logoPath" placeholder="assets/logo.png" />
+                </div>
+                <div class="field span-3">
+                  <label>&nbsp;</label>
+                  <button class="btn-secondary" id="saveSettingsBtn">Save Settings</button>
+                </div>
+                <div class="field span-6 check-field">
+                  <label><input id="autoFlash" type="checkbox" /> Auto flash on detect</label>
+                </div>
+                <div class="field span-6 check-field">
+                  <label><input id="reopenMonitorAfterFlash" type="checkbox" /> Reopen monitor after flash</label>
+                </div>
+              </div>
+            </section>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
