@@ -13,5 +13,6 @@ export default defineConfig({
   build: {
     outDir: path.resolve(__dirname, "../devicebreeder/static/dist"),
     emptyOutDir: true,
+    rollupOptions: { output: { manualChunks: { react: ["react", "react-dom"], controls: ["@ui-sdk/react/date-input", "@ui-sdk/react/segmented-control"] } } },
   },
 });

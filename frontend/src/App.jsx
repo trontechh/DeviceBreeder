@@ -1,13 +1,15 @@
 import React, { startTransition, useEffect, useMemo, useRef, useState } from "react";
-import { Play, RefreshCw, Search, TerminalSquare, Trash2 } from "lucide-react";
+import { Activity, Check, Cpu, FileUp, FolderOpen, History, LayoutGrid, Play, Radio, RefreshCw, Search, Settings2, TerminalSquare, Trash2, Zap } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { GlassTabs } from "@/components/liquid-glass/glass-tabs";
+import { Switch } from "@/components/liquid-glass/controls/Switch";
+import { FlashHistory } from "@/History";
+import { WaitingBoard } from "@/Board";
 import { cn, formatTs, shortPath } from "@/lib/utils";
 
 const EMPTY_STATE = {
@@ -15,10 +17,11 @@ const EMPTY_STATE = {
   logs: {},
   monitor_logs: {},
   activity: [],
+  history: [],
   package: null,
   package_catalog: [],
   settings: {
-    auto_flash: true,
+    auto_flash: false,
     max_parallel: 4,
     poll_interval: 1,
     baud_override: null,
@@ -29,7 +32,7 @@ const EMPTY_STATE = {
     favicon_path: null,
   },
   branding: {
-    company_name: "PrimivTech",
+    company_name: "DeviceBreeder",
     app_name: "DeviceBreeder",
     has_logo: false,
   },
@@ -49,8 +52,17 @@ function preserveEqualFields(current, incoming) {
   ]));
 }
 
+const sections = [
+  { value: "dashboard", label: "Devices", icon: <LayoutGrid /> },
+  { value: "firmware", label: "Firmware", icon: <FolderOpen /> },
+  { value: "serial", label: "Serial", icon: <TerminalSquare /> },
+  { value: "history", label: "History", icon: <History /> },
+  { value: "settings", label: "Settings", icon: <Settings2 /> },
+];
+
 function resolveTabFromHash() {
-  return window.location.hash.replace("#", "").toLowerCase() === "firmware" ? "firmware" : "dashboard";
+  const value = window.location.hash.slice(1).toLowerCase();
+  return sections.some(item => item.value === value) ? value : "dashboard";
 }
 
 function packageHealthVariant(ok) {
@@ -65,27 +77,15 @@ function statusVariant(status) {
   return "secondary";
 }
 
-function healthVariant(status) {
-  if (status === "healthy") return "success";
-  if (status === "degraded") return "warning";
-  if (status === "error") return "destructive";
-  return "secondary";
-}
-
-function wsVariant(status) {
-  if (status === "live") return "success";
-  if (status === "reconnecting" || status === "connecting") return "warning";
-  return "destructive";
-}
-
 async function fetchJSON(url, options = {}) {
   const response = await fetch(url, {
-    headers: { "Content-Type": "application/json" },
+    headers: options.body instanceof FormData ? {} : { "Content-Type": "application/json" },
     ...options,
   });
   const payload = await response.json().catch(() => ({}));
   if (!response.ok) {
-    throw new Error(payload.detail || "Request failed");
+    const detail = Array.isArray(payload.detail) ? payload.detail.map(item => item.msg).join(" · ") : payload.detail;
+    throw new Error(detail || "Request failed");
   }
   return payload;
 }
@@ -95,8 +95,14 @@ export default function App() {
   const [activeTab, setActiveTab] = useState(resolveTabFromHash);
   const [selectedDeviceId, setSelectedDeviceId] = useState(null);
   const [monitorDeviceId, setMonitorDeviceId] = useState(null);
+  const [line, setLine] = useState("");
+  const [manualBoot, setManualBoot] = useState(false);
   const [wsStatus, setWsStatus] = useState("connecting");
   const [deletingPackage, setDeletingPackage] = useState(null);
+  const [importing, setImporting] = useState(false);
+  const [importResult, setImportResult] = useState(null);
+  const firmwareInput = useRef(null);
+  const folderInput = useRef(null);
   const [deletedPackage, setDeletedPackage] = useState(null);
   const [chipFilter, setChipFilter] = useState("all");
   const [scanDir, setScanDir] = useState("");
@@ -111,7 +117,7 @@ export default function App() {
     chip: "auto",
   });
   const [settingsForm, setSettingsForm] = useState({
-    auto_flash: true,
+    auto_flash: false,
     max_parallel: 4,
     poll_interval: 1,
     baud_override: "",
@@ -170,6 +176,7 @@ export default function App() {
       logs: snapshot.logs || {},
       monitor_logs: snapshot.monitor_logs || {},
       activity: snapshot.activity || [],
+      history: snapshot.history || [],
       package: snapshot.package || null,
       package_catalog: snapshot.package_catalog || [],
       settings: snapshot.settings || EMPTY_STATE.settings,
@@ -192,7 +199,7 @@ export default function App() {
   const withAction = async (requestFn, level = "info") => {
     try {
       const result = await requestFn();
-      if (result?.detail) showToast(result.detail, level);
+      if (result?.detail) showToast(result.detail, result.ok === false ? "error" : level);
       return result;
     } catch (error) {
       showToast(error.message || "Action failed", "error");
@@ -204,7 +211,7 @@ export default function App() {
   const startWatcher = () => postAction("/api/watcher/start", "success");
   const stopWatcher = () => postAction("/api/watcher/stop", "warning");
 
-  const flashDevice = deviceId => postAction(`/api/devices/${encodeURIComponent(deviceId)}/flash`, "success");
+  const flashDevice = deviceId => postAction(`/api/devices/${encodeURIComponent(deviceId)}/flash${manualBoot ? "?manual_boot=true" : ""}`, "success");
   const stopDevice = deviceId => postAction(`/api/devices/${encodeURIComponent(deviceId)}/stop`, "warning");
   const clearDeviceLog = deviceId => postAction(`/api/devices/${encodeURIComponent(deviceId)}/logs/clear`);
   const closeMonitor = deviceId => postAction(`/api/devices/${encodeURIComponent(deviceId)}/monitor/close`);
@@ -212,6 +219,7 @@ export default function App() {
 
   const openMonitor = deviceId => {
     setMonitorDeviceId(deviceId);
+    onTabChange("serial");
     return withAction(
       () =>
         fetchJSON(`/api/devices/${encodeURIComponent(deviceId)}/monitor/open`, {
@@ -222,13 +230,16 @@ export default function App() {
     );
   };
 
-  const selectPackage = path =>
-    withAction(
+  const selectPackage = path => {
+    setImportResult(null);
+    return withAction(
       () => fetchJSON("/api/package/select", { method: "POST", body: JSON.stringify({ path }) }),
       "success"
     );
+  };
 
   const deletePackage = async item => {
+    setImportResult(null);
     if (deletingPackage) return;
     setDeletingPackage(item.manifest_path);
     try {
@@ -252,7 +263,27 @@ export default function App() {
     return result;
   };
 
+  const importFiles = async event => {
+    const files = Array.from(event.target.files);
+    event.target.value = "";
+    if (importing || hasBusyJobs || !files.length) return;
+    const data = new FormData();
+    for (const file of files) data.append("files", file, file.webkitRelativePath || file.name);
+    setImportResult(null);
+    setImporting(true);
+    try {
+      const result = await fetchJSON("/api/packages/import", { method: "POST", body: data });
+      setChipFilter("all");
+      setImportResult({ message: result.detail });
+    } catch (error) {
+      setImportResult({ error: true, message: error.message });
+    } finally {
+      setImporting(false);
+    }
+  };
+
   const scanPackages = async () => {
+    setImportResult(null);
     await withAction(
       () => fetchJSON("/api/packages/scan", { method: "POST", body: JSON.stringify({ scan_dir: scanDir.trim() }) }),
       "info"
@@ -277,6 +308,7 @@ export default function App() {
       "success"
     );
     if (result?.manifest_path) {
+      setChipFilter("all");
       await selectPackage(result.manifest_path);
     }
   };
@@ -291,9 +323,10 @@ export default function App() {
       logo_path: settingsForm.logo_path.trim() || null,
       favicon_path: settingsForm.favicon_path.trim() || null,
       reopen_monitor_after_flash: settingsForm.reopen_monitor_after_flash,
-      package_scan_dir: scanDir.trim() || appState.settings.package_scan_dir || "",
+      package_scan_dir: appState.settings.package_scan_dir,
     };
-    await withAction(() => fetchJSON("/api/settings", { method: "POST", body: JSON.stringify(payload) }), "success");
+    const saved = await withAction(() => fetchJSON("/api/settings", { method: "POST", body: JSON.stringify(payload) }), "success");
+    if (saved?.ok) showToast("Settings saved", "success");
   };
 
   useEffect(() => {
@@ -314,6 +347,7 @@ export default function App() {
   useEffect(() => {
     const settings = appState.settings;
     setScanDir(settings.package_scan_dir || "");
+    if (settings.auto_flash) setManualBoot(false);
     setMonitorBaud(String(settings.default_monitor_baud || 115200));
     setSettingsForm({
       auto_flash: Boolean(settings.auto_flash),
@@ -337,7 +371,7 @@ export default function App() {
   useEffect(() => {
     if (!monitorAutoScroll || !monitorBoxRef.current) return;
     monitorBoxRef.current.scrollTop = monitorBoxRef.current.scrollHeight;
-  }, [monitorLines, monitorAutoScroll, monitorDeviceId]);
+  }, [monitorLines, monitorAutoScroll, monitorDeviceId, activeTab]);
 
   useEffect(() => {
     const onHashChange = () => setActiveTab(resolveTabFromHash());
@@ -494,124 +528,148 @@ export default function App() {
     }
   };
 
-  const logoFallback = (appState.branding.company_name || "PT").slice(0, 2).toUpperCase();
-  const monitorDisabled = !monitorDevice || !monitorDevice.connected || monitorDevice.active || monitorDevice.queued;
+
+  const monitorDisabled = monitorDevice?.monitor_open || !monitorDevice || !monitorDevice.connected || monitorDevice.active || monitorDevice.queued;
+  const online = wsStatus === "live";
+  const canQueue = online && appState.watcher_running && !!selectedPackage && !importing;
+  const explicitChip = selectedPackage?.chip && selectedPackage.chip !== "auto";
+  const batchReady = canQueue && !manualBoot && explicitChip && devices.some(device =>
+    device.auto_supported && device.connected && device.status === "ready" && !device.monitor_open
+  );
+  const sendLine = async event => {
+    event.preventDefault();
+    if (!monitorDevice?.monitor_open || !line) return;
+    const result = await withAction(() => fetchJSON(`/api/devices/${encodeURIComponent(monitorDevice.id)}/monitor/send`, {
+      method: "POST", body: JSON.stringify({ text: line }),
+    }));
+    if (result?.ok) setLine("");
+  };
+
+  const [fullHistory, setFullHistory] = useState(null);
+  useEffect(() => {
+    if (activeTab !== "history" || appState.history.length < 100) {
+      setFullHistory(null);
+      return;
+    }
+    let stopped = false;
+    const load = async () => {
+      try {
+        const data = await fetchJSON("/api/history");
+        if (!stopped) setFullHistory(data.history);
+      } catch (error) {
+        if (!stopped) showToast("Unable to load older attempts. " + error.message, "error");
+      }
+    };
+    load();
+    const timer = setInterval(load, 30000);
+    return () => { stopped = true; clearInterval(timer); };
+  }, [appState.history, activeTab]);
+
+  useEffect(() => {
+    const onBusyClose = () => showToast("Wait for firmware operations to finish before closing DeviceBreeder.", "warning");
+    window.addEventListener("devicebreeder-busy", onBusyClose);
+    return () => window.removeEventListener("devicebreeder-busy", onBusyClose);
+  }, []);
+
+  const clearHistory = () => withAction(async () => {
+    const result = await fetchJSON("/api/history", { method: "DELETE" });
+    if (result.ok) setAppState(current => ({ ...current, history: [] }));
+    return result;
+  });
 
   return (
-    <div className="db-shell space-y-4">
-      <Card className="db-card border-border/80 bg-card/95">
-        <CardContent className="p-4">
-          <div className="flex flex-col gap-4 xl:flex-row xl:items-center xl:justify-between">
-            <div className="flex items-center gap-3">
-              {appState.branding.has_logo ? (
-                <div className="h-11 w-11 overflow-hidden rounded-md bg-secondary/40">
-                  <img src={`/api/branding/logo?v=${encodeURIComponent(appState.branding.logo_version || appState.branding.logo_path || "")}`} alt="PrimivTech logo" className="h-full w-full object-contain" />
-                </div>
-              ) : (
-                <div className="flex h-11 w-11 items-center justify-center rounded-md bg-secondary text-sm font-semibold text-secondary-foreground">
-                  {logoFallback}
-                </div>
-              )}
-              <div>
-                <div className="text-[11px] font-semibold uppercase tracking-[0.16em] text-muted-foreground">
-                  {appState.branding.company_name || "PrimivTech"}
-                </div>
-                <div className="text-xl font-semibold leading-tight">{appState.branding.app_name || "DeviceBreeder"}</div>
-                <div className="mt-1 text-xs text-muted-foreground">
-                  {selectedPackage
-                    ? `${selectedPackage.name} ${selectedPackage.version ? `(${selectedPackage.version})` : ""} - ${shortPath(selectedPackage.manifest_path)}`
-                    : "No firmware package selected"}
-                </div>
+    <div className="db-shell">
+      <header className="db-header">
+        <div className="db-brand">
+          {appState.branding.has_logo ? (
+            <img src={`/api/branding/logo?v=${encodeURIComponent(appState.branding.logo_version || "")}`}
+              alt={appState.branding.company_name} />
+          ) : <div className="db-mark"><Cpu /></div>}
+          <h1>{appState.branding.app_name || "DeviceBreeder"}</h1>
+        </div>
+        <GlassTabs slide aria-label="Workspace" options={sections} value={activeTab} onValueChange={onTabChange}
+          size="lg" className="db-nav" highlightClassName="db-indicator" />
+        <div className="db-live" data-online={online && appState.health.status === "healthy"}
+          title={`Backend ${appState.health.status} · Updated ${formatTs(appState.generated_at)}`}>
+          <span />{!online ? wsStatus : appState.health.status === "healthy" ? "Connected" : appState.health.status}
+        </div>
+      </header>
+      <main data-glass-static="" className="space-y-5">
+        {["dashboard","firmware"].includes(activeTab) && (
+          <div className="db-firmware">
+            <div className="db-package">
+              <div className="db-cpu"><Cpu /></div>
+              <div className="min-w-0">
+                <p>Active firmware</p>
+                <h2 title={selectedPackage?.manifest_path}>
+                  {selectedPackage ? [selectedPackage.name, selectedPackage.version].filter(Boolean).join(" · ") : "No firmware selected"}
+                </h2>
+                {selectedPackage && <div className="db-muted">{selectedPackage.chip || "Auto-detect"} · {selectedPackage.application_only ? "Application only" : selectedPackage.merged_file ? "Merged image" : (selectedPackage.parts?.length || 0) + " images"}</div>}
               </div>
             </div>
-            <div className="grid grid-cols-2 gap-2 md:grid-cols-4">
-              <div className="rounded-md border border-border/70 bg-background/70 px-3 py-2 text-xs">Connected: {counts.connected}</div>
-              <div className="rounded-md border border-border/70 bg-background/70 px-3 py-2 text-xs">Flashing: {counts.flashing}</div>
-              <div className="rounded-md border border-border/70 bg-background/70 px-3 py-2 text-xs">Completed: {counts.completed}</div>
-              <div className="rounded-md border border-border/70 bg-background/70 px-3 py-2 text-xs">Monitors: {counts.monitors}</div>
+            <div className="flex flex-wrap items-center gap-3">
+              <input type="file" hidden ref={firmwareInput} accept=".zip,.bin" aria-label="Firmware ZIP or BIN" onChange={importFiles} />
+              <Button variant="accent" className="db-primary" disabled={importing || hasBusyJobs} onClick={() => firmwareInput.current.click()}>
+                <FileUp />{importing ? "Checking firmware…" : "Choose firmware file"}
+              </Button>
             </div>
+            {importResult && (
+              <p role={importResult.error ? "alert" : "status"} className={cn("w-full wrap-anywhere text-sm", importResult.error ? "text-rose-300" : "text-teal-200")}>
+                {importResult.message}
+              </p>
+            )}
+            {selectedPackage?.application_only && (
+              <p className="w-full text-sm text-amber-200">Application only at 0x10000. Check the installed partition layout before flashing. Use a full ZIP for blank boards or custom offsets.</p>
+            )}
+            {selectedPackage?.erase_all && <p className="w-full text-sm text-rose-200">This package requests a full chip erase.</p>}
           </div>
-          <div className="mt-3 flex flex-wrap gap-2 border-t border-border/70 pt-3">
-            <Badge variant={healthVariant(appState.health.status)}>Health: {appState.health.status || "starting"}</Badge>
-            <Badge variant={appState.watcher_running ? "success" : "warning"}>
-              Watcher: {appState.watcher_running ? "running" : "stopped"}
-            </Badge>
-            <Button
-              variant={appState.watcher_running ? "secondary" : "accent"}
-              onClick={appState.watcher_running ? stopWatcher : startWatcher}
-            >
-              {appState.watcher_running ? "Stop Watcher" : "Start Watcher"}
-            </Button>
-            <Badge variant={wsVariant(wsStatus)}>WebSocket: {wsStatus}</Badge>
-            <Badge variant={selectedPackage ? "info" : "secondary"}>
-              {selectedPackage ? `Package: ${selectedPackage.name}` : "Package: none"}
-            </Badge>
-            <span className="ml-auto text-[11px] text-muted-foreground">Updated: {formatTs(appState.generated_at)}</span>
-          </div>
-        </CardContent>
-      </Card>
-
-      <Tabs value={activeTab} onValueChange={onTabChange} className="space-y-4">
-        <Card className="db-card border-border/80 bg-card/95">
-          <CardContent className="p-3">
-            <TabsList className="h-10 w-full justify-start gap-2 bg-background/60">
-              <TabsTrigger value="dashboard">Dashboard</TabsTrigger>
-              <TabsTrigger value="firmware">Firmware</TabsTrigger>
-            </TabsList>
-          </CardContent>
-        </Card>
-
-        <TabsContent value="dashboard">
-          <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_360px]">
-            <div className="space-y-4">
-              <Card className="db-card border-border/80 bg-card/95">
-                <CardHeader>
-                  <CardTitle className="text-base">Connected Devices</CardTitle>
-                  <CardDescription>Main device list with real-time state, progress, and actions.</CardDescription>
+        )}
+        {activeTab === "dashboard" && (
+          <div className="db-columns">
+            <Card>
+              <CardHeader className="space-y-4">
+                <div className="db-row">
+                  <CardTitle>Connected devices <span className="db-count">{counts.connected}</span></CardTitle>
                   <div className="flex flex-wrap gap-2">
-                    <Button variant="accent" onClick={() => postAction("/api/devices/flash-all", "success")}>
-                      <Play className="mr-1.5 h-3.5 w-3.5" />
-                      Flash All Ready
-                    </Button>
-                    <Button variant="secondary" onClick={() => postAction("/api/devices/retry-failed")}>Retry Failed</Button>
-                    <Button variant="secondary" onClick={() => postAction("/api/devices/refresh")}>
-                      <RefreshCw className="mr-1.5 h-3.5 w-3.5" />
-                      Refresh USB
-                    </Button>
-                    <Button variant="secondary" onClick={() => postAction("/api/devices/clear-completed")}>Clear Completed</Button>
-                    <Button variant="secondary" onClick={() => postAction("/api/devices/remove-disconnected")}>Remove Disconnected</Button>
-                    <Button variant="destructive" onClick={() => postAction("/api/devices/clear-all", "warning")}>
-                      <Trash2 className="mr-1.5 h-3.5 w-3.5" />
-                      Clear All Devices
-                    </Button>
+                    <Button variant="secondary" onClick={() => postAction("/api/devices/refresh")}><RefreshCw />Refresh USB</Button>
+                    <Button variant="accent" disabled={!batchReady}
+                      onClick={() => postAction("/api/devices/flash-all", "success")}><Play />Flash all ready</Button>
                   </div>
-                </CardHeader>
-                <CardContent className="space-y-3">
-                  <div className="max-h-[360px] overflow-auto rounded-md border border-border/70">
+                </div>
+                {devices.length > 0 && (
+                  <div className="flex flex-wrap gap-2">
+                    <Button variant="secondary" disabled={!canQueue || manualBoot || !devices.some(d => d.status === "failed")} onClick={() => postAction("/api/devices/retry-failed")}>Retry failed</Button>
+                    <Button variant="secondary" disabled={!counts.completed} onClick={() => postAction("/api/devices/clear-completed")}>Clear completed</Button>
+                    <Button variant="secondary" disabled={!devices.some(d => !d.connected)} onClick={() => postAction("/api/devices/remove-disconnected")}>Remove disconnected</Button>
+                    <Button variant="destructive" disabled={hasBusyJobs} onClick={() => postAction("/api/devices/clear-all", "warning")}><Trash2 />Clear devices</Button>
+                  </div>
+                )}
+              </CardHeader>
+              <CardContent>
+                {!devices.length ? (
+                  <div className="db-empty db-wait">
+                    <WaitingBoard />
+                    <h3>{appState.watcher_running ? "Waiting for a device" : "USB scanning is paused"}</h3>
+                    <p>{appState.watcher_running ? "Connect an ESP32 or ESP32-S3 with a USB data cable." : "Resume scanning to detect boards automatically."}</p>
+                  </div>
+                ) : (
+                  <div className="space-y-3">
+                  <div className="db-ports rounded-md border border-border/70">
                     <Table>
                       <TableHeader>
                         <TableRow>
                           <TableHead>Port</TableHead>
                           <TableHead>Chip / MAC</TableHead>
-                          <TableHead>Package</TableHead>
-                          <TableHead>State</TableHead>
                           <TableHead>Progress</TableHead>
                           <TableHead>Message</TableHead>
                           <TableHead>Actions</TableHead>
                         </TableRow>
                       </TableHeader>
                       <TableBody>
-                        {devices.length === 0 ? (
-                          <TableRow>
-                            <TableCell colSpan={7} className="py-8 text-center text-xs text-muted-foreground">
-                              No devices detected yet.
-                            </TableCell>
-                          </TableRow>
-                        ) : (
-                          devices.map(device => {
+                        {devices.map(device => {
                             const progress = Math.max(0, Math.min(100, Number(device.progress || 0)));
                             const busy = Boolean(device.active || device.queued);
-                            const canFlash = Boolean(selectedPackage && device.connected && !busy);
+                            const canFlash = Boolean(canQueue && device.connected && !busy);
                             return (
                               <TableRow
                                 key={device.id}
@@ -619,69 +677,74 @@ export default function App() {
                                 onClick={() => setSelectedDeviceId(device.id)}
                               >
                                 <TableCell>
-                                  <div className="font-semibold">{device.port}</div>
-                                  <div className="db-muted">{device.description || "-"}</div>
+                                  <button type="button" className="db-port">
+                                    {device.port}
+                                  </button>
+                                  <div className="db-muted truncate" title={device.description}>{device.description || "-"}</div>
                                 </TableCell>
                                 <TableCell>
                                   <div>{device.chip || "Unknown chip"}</div>
-                                  <div className="db-muted">{device.mac || "MAC unavailable"}</div>
+                                  <div className="db-muted font-mono">{device.mac || "MAC unavailable"}</div>
                                 </TableCell>
                                 <TableCell>
-                                  <div>{device.selected_package || selectedPackage?.name || "No package"}</div>
-                                  <div className="db-muted">{shortPath(device.selected_package_path || selectedPackage?.manifest_path || "")}</div>
-                                </TableCell>
-                                <TableCell>
-                                  <Badge variant={statusVariant(device.status)}>{device.status || "detected"}</Badge>
-                                </TableCell>
-                                <TableCell className="min-w-[140px]">
-                                  <div className="mb-1 text-[11px]">{progress}%</div>
-                                  <div className="h-1.5 w-full rounded-full bg-muted">
-                                    <div className="h-full rounded-full bg-accent transition-[width] duration-300 ease-out motion-reduce:transition-none" style={{ width: `${progress}%` }} />
+                                  <div className="mb-1.5 flex items-center justify-between gap-1 tabular-nums">
+                                    <Badge variant={statusVariant(device.status)}>{device.status || "detected"}</Badge>
+                                    <span>{progress}%</span>
+                                  </div>
+                                  <div role="progressbar" aria-label={device.port} aria-valuenow={progress}
+                                    className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
+                                    <div className={cn("h-full transition-[width] duration-300 motion-reduce:transition-none",
+                                      device.status === "failed" ? "bg-rose-400" : "bg-accent")} style={{ width: `${progress}%` }} />
                                   </div>
                                 </TableCell>
                                 <TableCell>
                                   <div>{device.message || "-"}</div>
-                                  <div className="db-muted">{formatTs(device.updated_at)}</div>
+                                  <time className="db-muted" title={formatTs(device.updated_at)}>
+                                    {device.updated_at && new Date(device.updated_at).toLocaleTimeString()}
+                                  </time>
                                 </TableCell>
-                                <TableCell className="min-w-[220px]">
-                                  <div className="flex flex-wrap gap-1">
-                                    <Button
-                                      variant="secondary"
-                                      disabled={!canFlash}
-                                      onClick={event => {
-                                        event.stopPropagation();
-                                        flashDevice(device.id);
-                                      }}
-                                    >
-                                      Flash
-                                    </Button>
-                                    <Button
-                                      variant="secondary"
-                                      disabled={!device.connected || busy}
-                                      onClick={event => {
-                                        event.stopPropagation();
-                                        if (device.monitor_open) closeMonitor(device.id);
-                                        else openMonitor(device.id);
-                                      }}
-                                    >
-                                      {device.monitor_open ? "Close Monitor" : "Open Monitor"}
-                                    </Button>
-                                    <Button
-                                      variant="destructive"
-                                      disabled={!busy}
-                                      onClick={event => {
-                                        event.stopPropagation();
-                                        stopDevice(device.id);
-                                      }}
-                                    >
-                                      Stop
-                                    </Button>
+                                <TableCell>
+                                  <div className="flex flex-wrap items-center gap-1">
+                                    {busy ? (
+                                      <Button
+                                        variant="destructive"
+                                        onClick={event => {
+                                          event.stopPropagation();
+                                          stopDevice(device.id);
+                                        }}
+                                      >
+                                        Stop
+                                      </Button>
+                                    ) : (
+                                      <>
+                                        <Button
+                                          variant="secondary"
+                                          disabled={!canFlash}
+                                          onClick={event => {
+                                            event.stopPropagation();
+                                            flashDevice(device.id);
+                                          }}
+                                        >
+                                          {device.status === "completed" ? "Flash again" : "Flash"}
+                                        </Button>
+                                        <Button
+                                          variant="secondary"
+                                          disabled={!device.connected || busy}
+                                          onClick={event => {
+                                            event.stopPropagation();
+                                            if (device.monitor_open) closeMonitor(device.id);
+                                            else openMonitor(device.id);
+                                          }}
+                                        >
+                                          {device.monitor_open ? "Close Monitor" : "Open Monitor"}
+                                        </Button>
+                                      </>
+                                    )}
                                   </div>
                                 </TableCell>
                               </TableRow>
                             );
-                          })
-                        )}
+                          })}
                       </TableBody>
                     </Table>
                   </div>
@@ -689,13 +752,18 @@ export default function App() {
                   <div className="rounded-md border border-border/70 bg-background/60 p-3">
                     <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
                       <div className="text-xs font-semibold">
-                        {selectedDevice ? `${selectedDevice.port} Details` : "Device Details"}
+                        <div>{selectedDevice ? `${selectedDevice.port} Details` : "Device Details"}</div>
+                        {selectedDevice && <div className="db-muted font-normal">
+                          {selectedDevice.selected_package || selectedPackage?.name || "No package"}
+                          {(selectedDevice.selected_package_path || selectedPackage?.manifest_path) &&
+                            " · " + shortPath(selectedDevice.selected_package_path || selectedPackage.manifest_path)}
+                        </div>}
                       </div>
                       {selectedDevice ? (
                         <div className="flex flex-wrap gap-2">
                           <Button
                             variant="accent"
-                            disabled={!selectedPackage || !selectedDevice.connected || selectedDevice.active || selectedDevice.queued}
+                            disabled={!canQueue || !selectedDevice.connected || selectedDevice.active || selectedDevice.queued}
                             onClick={() => flashDevice(selectedDevice.id)}
                           >
                             Flash Selected
@@ -715,10 +783,50 @@ export default function App() {
                       {deviceLogLines.length ? deviceLogLines.join("\n") : "No device log lines yet."}
                     </pre>
                   </div>
+
+                  </div>
+                )}
+                <div className="db-foot">
+                  <span><Zap />{counts.flashing} flashing</span>
+                  <span><Check />{counts.completed} completed</span>
+                  <span><TerminalSquare />{counts.monitors} monitoring</span>
+                </div>
+              </CardContent>
+            </Card>
+            <aside className="space-y-5 min-w-0">
+              <Card>
+                <CardHeader><CardTitle><Radio />USB watcher</CardTitle></CardHeader>
+                <CardContent className="space-y-3">
+                  <Switch checked={appState.watcher_running} disabled={!online || hasBusyJobs} label="Scan for devices" theme="dark" color="#32c6b0"
+                    onChange={enabled => enabled ? startWatcher() : stopWatcher()} />
+                  <div className="db-row text-sm">Auto-flash
+                    <button type="button" className="db-link" onClick={() => onTabChange("settings")}>
+                      {appState.settings.auto_flash ? "On" : "Off"} <Settings2 size={15} />
+                    </button>
+                  </div>
+                  <Switch checked={manualBoot} disabled={hasBusyJobs || appState.settings.auto_flash} label="Manual bootloader" theme="dark" color="#32c6b0" onChange={setManualBoot} />
+                  {manualBoot && <p className="db-muted">Hold BOOT, tap RESET, release BOOT, then flash one device.</p>}
                 </CardContent>
               </Card>
-
-              <Card className="db-card border-border/80 bg-card/95">
+              <Card>
+                <CardHeader><CardTitle><Activity />Activity</CardTitle></CardHeader>
+                <CardContent>
+                  <div className="db-activity">
+                    {!activityEvents.length && <p className="db-muted">Waiting for USB or firmware activity.</p>}
+                    {activityEvents.map((event, index) => (
+                      <div key={event.timestamp + "-" + index} data-level={event.level}>
+                        <div>{event.message}</div>
+                        <time dateTime={event.timestamp}>{new Date(event.timestamp).toLocaleTimeString()} {event.port}</time>
+                      </div>
+                    ))}
+                  </div>
+                </CardContent>
+              </Card>
+            </aside>
+          </div>
+        )}
+        {activeTab === "serial" && (
+              <Card>
                 <CardHeader>
                   <CardTitle className="text-base">Serial Monitor</CardTitle>
                   <CardDescription>Flashing closes the monitor first to avoid COM-port collisions.</CardDescription>
@@ -728,7 +836,7 @@ export default function App() {
                     <label className="flex items-center gap-2 text-xs">
                       Port
                       <select
-                        className="h-9 min-w-[220px] rounded-md border border-input bg-background px-2 text-xs"
+                        className="h-9 min-w-[160px] rounded-md border border-input bg-background px-2 text-xs"
                         value={monitorDeviceId || ""}
                         onChange={event => {
                           const nextDeviceId = event.target.value || null;
@@ -770,71 +878,47 @@ export default function App() {
                         ))}
                       </select>
                     </label>
-                    <label className="flex items-center gap-2 text-xs">
-                      <Checkbox checked={monitorAutoScroll} onChange={event => setMonitorAutoScroll(event.target.checked)} />
-                      Auto-scroll
-                    </label>
+
+                    <Switch label="Auto-scroll" checked={monitorAutoScroll} onChange={setMonitorAutoScroll} theme="dark" color="#32c6b0" />
                   </div>
                   <div className="db-muted">
                     {monitorDevice ? `${monitorDevice.port} | ${monitorDevice.description || "USB serial device"}` : "Select a serial device for monitoring."}
                   </div>
                   <div
                     ref={monitorBoxRef}
-                    className="h-64 overflow-auto rounded-md border border-border/70 bg-background p-2 font-mono text-[11px] leading-5"
+                    className="h-[43vh] overflow-auto rounded-md border border-border/70 bg-background p-2 font-mono text-[11px] leading-5"
                   >
                     <pre>{monitorLines.length ? monitorLines.join("\n") : "No monitor output yet."}</pre>
                   </div>
+
+                  <form className="flex items-center gap-2" onSubmit={sendLine}>
+                    <Input value={line} onValueChange={setLine} disabled={!monitorDevice?.monitor_open} placeholder="Send a line over serial" />
+                    <Button variant="accent" type="submit" disabled={!monitorDevice?.monitor_open || !line}>Send</Button>
+                  </form>
                 </CardContent>
               </Card>
-            </div>
 
-            <Card className="db-card border-border/80 bg-card/95">
-              <CardHeader>
-                <CardTitle className="text-base">Activity Log</CardTitle>
-                <CardDescription>Live package/device/flash/monitor events from backend.</CardDescription>
-              </CardHeader>
-              <CardContent>
-                <ScrollArea className="h-[760px] rounded-md border border-border/70 bg-background/70 p-2">
-                  <div className="space-y-2">
-                    {activityEvents.length === 0 ? (
-                      <div className="p-3 text-xs text-muted-foreground">No activity events yet.</div>
-                    ) : (
-                      activityEvents.map(event => (
-                        <div key={`${event.timestamp}-${event.category}-${event.device_id || ""}`} className="rounded-md border border-border/70 bg-card/80 p-2">
-                          <div className="mb-1 flex items-center justify-between gap-2">
-                            <Badge variant={event.level === "error" ? "destructive" : event.level === "warning" ? "warning" : "info"}>
-                              {event.level || "info"}
-                            </Badge>
-                            <div className="text-[10px] text-muted-foreground">{formatTs(event.timestamp)}</div>
-                          </div>
-                          <div className="text-xs font-medium">{event.message || "-"}</div>
-                          <div className="mt-1 text-[11px] text-muted-foreground">
-                            {event.category || "event"}
-                            {event.port ? ` | ${event.port}` : ""}
-                            {event.device_id ? ` | ${event.device_id}` : ""}
-                          </div>
-                        </div>
-                      ))
-                    )}
-                  </div>
-                </ScrollArea>
-              </CardContent>
-            </Card>
-          </div>
-        </TabsContent>
-
-        <TabsContent value="firmware">
-          <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_390px]">
-            <Card className="db-card border-border/80 bg-card/95">
+        )}
+        {activeTab === "history" && (
+          <FlashHistory history={appState.history.length >= 100 && fullHistory ? fullHistory : appState.history} onClear={clearHistory} />
+        )}
+        {activeTab === "firmware" && (
+          <div className="db-columns db-library">
+            <Card>
               <CardHeader>
                 <CardTitle className="text-base">Firmware Library</CardTitle>
                 <CardDescription>ESP32 and ESP32-S3 firmware packages. Deleted files are kept in a recovery folder.</CardDescription>
                 <div className="flex flex-col gap-2 sm:flex-row">
-                  <Input value={scanDir} onChange={event => setScanDir(event.target.value)} placeholder="C:\\firmware\\packages or /opt/firmware/packages" />
+                  <Input value={scanDir} onValueChange={setScanDir} placeholder="Firmware library folder" />
                   <Button variant="accent" onClick={scanPackages}>
                     <Search className="mr-1.5 h-3.5 w-3.5" />
                     Scan Packages
                   </Button>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <input type="file" hidden ref={folderInput} webkitdirectory="" multiple aria-label="Firmware folder" onChange={importFiles} />
+                  <Button variant="secondary" disabled={importing || hasBusyJobs} onClick={() => folderInput.current.click()}>Import folder</Button>
+                  <span className="db-muted break-all">Or choose a ZIP or BIN above.</span>
                 </div>
                 <label className="db-muted" htmlFor="firmware-chip-filter">Chip family</label>
                 <select id="firmware-chip-filter" className="h-9 rounded-md border border-input bg-background px-3 text-xs" value={chipFilter} onChange={event => setChipFilter(event.target.value)}>
@@ -851,7 +935,7 @@ export default function App() {
                     <div className="mt-1 break-all text-muted-foreground">{deletedPackage.recoveryPath}</div>
                   </div>
                 )}
-                <ScrollArea className="h-[670px] rounded-md border border-border/70 bg-background/70 p-2">
+                <ScrollArea className="h-[min(460px,52vh)] rounded-md border border-border/70 bg-background/70 p-2">
                   <div className="space-y-2">
                     {libraryPackages.length === 0 ? (
                       <div className="p-3 text-xs text-muted-foreground">No firmware packages match the current directory and chip filter.</div>
@@ -866,12 +950,13 @@ export default function App() {
                                 <div className="text-[11px] text-muted-foreground">
                                   {item.version || "no version"} | {item.chip || "auto"} | {item.parts?.length || 0} part(s)
                                 </div>
-                                <div className="mt-1 text-[11px] text-muted-foreground">{item.manifest_path}</div>
+                                <div className="mt-1 text-[11px] text-muted-foreground" title={item.manifest_path}>{shortPath(item.manifest_path)}</div>
                               </div>
-                              <Badge variant={packageHealthVariant(item.ok)}>{item.ok ? "Valid" : "Invalid"}</Badge>
+                              <Badge className="shrink-0 whitespace-nowrap" variant={packageHealthVariant(item.ok)}>{item.ok ? "Valid" : "Invalid"}</Badge>
                             </div>
+                            {item.errors?.map((error, index) => <p className="mb-2 break-all text-xs text-rose-400" key={index}>{error}</p>)}
                             <div className="flex flex-wrap gap-2">
-                              <Button variant="accent" disabled={!item.ok} onClick={() => selectPackage(item.manifest_path)}>
+                              <Button variant="accent" disabled={isSelected || !item.ok || hasBusyJobs} onClick={() => selectPackage(item.manifest_path)}>
                                 {isSelected ? "Selected" : "Select Package"}
                               </Button>
                               <Button variant="secondary" onClick={() => validatePackage(item.manifest_path)}>Validate</Button>
@@ -890,7 +975,7 @@ export default function App() {
             </Card>
 
             <div className="space-y-4">
-              <Card className="db-card border-border/80 bg-card/95">
+              <Card>
                 <CardHeader>
                   <CardTitle className="text-base">Selected Firmware</CardTitle>
                   <CardDescription>Manifest details and flash address/file pairs.</CardDescription>
@@ -905,11 +990,12 @@ export default function App() {
                           {selectedPackage.name}
                           {selectedPackage.version ? ` (${selectedPackage.version})` : ""}
                         </div>
-                        <div className="db-muted">{selectedPackage.manifest_path}</div>
+                        <div className="db-muted" title={selectedPackage.manifest_path}>{shortPath(selectedPackage.manifest_path)}</div>
                         <Badge variant="info">Target: {selectedPackage.chip || "auto"}</Badge>
+                        {(appState.settings.erase_all_override ?? selectedPackage.erase_all) && <Badge variant="destructive">Full chip erase</Badge>}
                       </div>
                       <div className="space-y-1 rounded-md border border-border/70 bg-background/70 p-2 text-[11px]">
-                        {(selectedPackage.parts || []).map((part, index) => (
+                        {(selectedPackage.merged_file ? [selectedPackage.merged_file] : selectedPackage.parts || []).map((part, index) => (
                           <div key={`${part.address}-${part.file}-${index}`} className="flex justify-between gap-3">
                             <span className="font-medium">{part.address}</span>
                             <span className="truncate text-muted-foreground">{part.file}</span>
@@ -921,13 +1007,13 @@ export default function App() {
                 </CardContent>
               </Card>
 
-              <Card className="db-card border-border/80 bg-card/95">
+              <Card>
                 <CardHeader>
                   <CardTitle className="text-base">Create From PlatformIO</CardTitle>
-                  <CardDescription>Environment and output folder are optional. Defaults use auto-environment and DeviceBreeder root.</CardDescription>
+                  <CardDescription>Builds go into the current library by default. Choose an environment if the project contains several builds.</CardDescription>
                 </CardHeader>
                 <CardContent className="space-y-2">
-                  <Input placeholder="Project directory" value={createForm.project_dir} onChange={event => setCreateForm(current => ({ ...current, project_dir: event.target.value }))} />
+                  <Input placeholder="Project directory" value={createForm.project_dir} onValueChange={value => setCreateForm(current => ({ ...current, project_dir: value }))} />
                   <label className="db-muted" htmlFor="create-chip">Target chip</label>
                   <select id="create-chip" className="h-9 w-full rounded-md border border-input bg-background px-3 text-xs" value={createForm.chip} onChange={event => setCreateForm(current => ({ ...current, chip: event.target.value }))}>
                     <option value="auto">Auto-detect from build</option>
@@ -935,46 +1021,53 @@ export default function App() {
                     <option value="esp32s3">ESP32-S3</option>
                   </select>
                   <div className="grid grid-cols-2 gap-2">
-                    <Input placeholder="Environment (optional, auto-detect)" value={createForm.environment} onChange={event => setCreateForm(current => ({ ...current, environment: event.target.value }))} />
-                    <Input placeholder="Version" value={createForm.version} onChange={event => setCreateForm(current => ({ ...current, version: event.target.value }))} />
+                    <Input placeholder="Environment" value={createForm.environment} onValueChange={value => setCreateForm(current => ({ ...current, environment: value }))} />
+                    <Input placeholder="Version" value={createForm.version} onValueChange={value => setCreateForm(current => ({ ...current, version: value }))} />
                   </div>
-                  <Input placeholder="Package name" value={createForm.name} onChange={event => setCreateForm(current => ({ ...current, name: event.target.value }))} />
-                  <Input placeholder="Output folder (optional, default: DeviceBreeder root/<name>)" value={createForm.output_dir} onChange={event => setCreateForm(current => ({ ...current, output_dir: event.target.value }))} />
-                  <Button fullWidth variant="accent" onClick={createPackageFromPlatformIO}>Create PlatformIO Package</Button>
+                  <Input placeholder="Package name" value={createForm.name} onValueChange={value => setCreateForm(current => ({ ...current, name: value }))} />
+                  <Input placeholder="Output folder (optional)" value={createForm.output_dir} onValueChange={value => setCreateForm(current => ({ ...current, output_dir: value }))} />
+                  <Button fullWidth variant="accent" disabled={hasBusyJobs} onClick={createPackageFromPlatformIO}>Create PlatformIO Package</Button>
                 </CardContent>
               </Card>
 
-              <Card className="db-card border-border/80 bg-card/95">
-                <CardHeader>
-                  <CardTitle className="text-base">Runtime Settings</CardTitle>
-                </CardHeader>
-                <CardContent className="space-y-2">
-                  <div className="grid grid-cols-2 gap-2">
-                    <Input type="number" min="1" max="64" value={settingsForm.max_parallel} onChange={event => setSettingsForm(current => ({ ...current, max_parallel: Number(event.target.value || 4) }))} />
-                    <Input type="number" min="0.25" max="10" step="0.25" value={settingsForm.poll_interval} onChange={event => setSettingsForm(current => ({ ...current, poll_interval: Number(event.target.value || 1) }))} />
-                  </div>
-                  <div className="grid grid-cols-2 gap-2">
-                    <Input type="number" min="1200" max="4000000" value={settingsForm.baud_override} placeholder="Flash baud override" onChange={event => setSettingsForm(current => ({ ...current, baud_override: event.target.value }))} />
-                    <Input type="number" min="1200" max="4000000" value={settingsForm.default_monitor_baud} placeholder="Default monitor baud" onChange={event => setSettingsForm(current => ({ ...current, default_monitor_baud: Number(event.target.value || 115200) }))} />
-                  </div>
-                  <Input value={settingsForm.logo_path} placeholder="Custom logo path (assets/logo.png)" onChange={event => setSettingsForm(current => ({ ...current, logo_path: event.target.value }))} />
-                  <Input value={settingsForm.favicon_path} placeholder="Custom favicon path (assets/favicon.ico)" onChange={event => setSettingsForm(current => ({ ...current, favicon_path: event.target.value }))} />
-                  <label className="flex items-center gap-2 text-xs">
-                    <Checkbox checked={settingsForm.auto_flash} onChange={event => setSettingsForm(current => ({ ...current, auto_flash: event.target.checked }))} />
-                    Auto flash on detect
-                  </label>
-                  <label className="flex items-center gap-2 text-xs">
-                    <Checkbox checked={settingsForm.reopen_monitor_after_flash} onChange={event => setSettingsForm(current => ({ ...current, reopen_monitor_after_flash: event.target.checked }))} />
-                    Reopen monitor after flash
-                  </label>
-                  <Button fullWidth variant="secondary" onClick={saveSettings}>Save Settings</Button>
-                </CardContent>
-              </Card>
             </div>
           </div>
-        </TabsContent>
-      </Tabs>
-
+        )}
+        {activeTab === "settings" && (
+          <Card className="db-settings">
+            <CardHeader><CardTitle><Settings2 />Settings</CardTitle></CardHeader>
+            <CardContent className="space-y-5">
+              <div className="grid gap-4 sm:grid-cols-2">
+                <label>Parallel flashes
+                  <Input type="number" min="1" max="64" value={settingsForm.max_parallel} onValueChange={max_parallel => setSettingsForm(current => ({ ...current, max_parallel }))} />
+                </label>
+                <label>USB scan interval in seconds
+                  <Input type="number" min="0.25" max="10" step="0.25" value={settingsForm.poll_interval} onValueChange={poll_interval => setSettingsForm(current => ({ ...current, poll_interval }))} />
+                </label>
+                <label>Flash baud rate
+                  <Input type="number" min="1200" max="4000000" value={settingsForm.baud_override} placeholder="Package default" onValueChange={baud_override => setSettingsForm(current => ({ ...current, baud_override }))} />
+                </label>
+                <label>Serial monitor baud rate
+                  <Input type="number" min="1200" max="4000000" value={settingsForm.default_monitor_baud} onValueChange={default_monitor_baud => setSettingsForm(current => ({ ...current, default_monitor_baud }))} />
+                </label>
+                <label>Logo path
+                  <Input value={settingsForm.logo_path} placeholder="Default logo" onValueChange={logo_path => setSettingsForm(current => ({ ...current, logo_path }))} />
+                </label>
+                <label>Favicon path
+                  <Input value={settingsForm.favicon_path} placeholder="Default favicon" onValueChange={favicon_path => setSettingsForm(current => ({ ...current, favicon_path }))} />
+                </label>
+              </div>
+              <Switch label="Reopen serial monitor after flashing" theme="dark" color="#32c6b0" checked={settingsForm.reopen_monitor_after_flash}
+                onChange={value => setSettingsForm(current => ({ ...current, reopen_monitor_after_flash: value }))} />
+              <Switch label="Auto-flash new devices for this session and package" theme="dark" color="#32c6b0"
+                description="Saving this setting can start flashing compatible USB devices. Choose the correct firmware first."
+                checked={settingsForm.auto_flash} disabled={!canQueue || !explicitChip || manualBoot}
+                onChange={value => setSettingsForm(current => ({ ...current, auto_flash: value }))} />
+              <Button variant="accent" disabled={hasBusyJobs} onClick={saveSettings}>Save settings</Button>
+            </CardContent>
+          </Card>
+        )}
+      </main>
       <div
         className={cn(
           "pointer-events-none fixed bottom-4 left-1/2 z-50 w-[min(94vw,520px)] -translate-x-1/2 rounded-md border px-3 py-2 text-xs shadow-2xl transition-all",

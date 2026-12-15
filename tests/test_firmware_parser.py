@@ -85,7 +85,7 @@ class FirmwareParserTests(unittest.TestCase):
                 os.chdir(previous_cwd)
 
             self.assertTrue(result.manifest_path.exists())
-            self.assertEqual(result.manifest_path.parent, root / "warehouse-s3")
+            self.assertEqual(result.manifest_path.parent, root.resolve() / "warehouse-s3")
             self.assertEqual(result.package["source_environment"], "autoenv")
             self.assertEqual(result.package["chip"], "esp32s3")
 

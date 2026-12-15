@@ -124,9 +124,9 @@ impl Ui {
         let header = gtk::Box::new(gtk::Orientation::Horizontal, 14);
         if let Ok(logo) = gdk_pixbuf::Pixbuf::from_stream_at_scale(
             &gio::MemoryInputStream::from_bytes(&glib::Bytes::from_static(include_bytes!(
-                "../assets/logo.png"
+                "../assets/icon.png"
             ))),
-            112,
+            48,
             48,
             true,
             gio::Cancellable::NONE,
@@ -404,7 +404,7 @@ impl Ui {
             match result {
                 Ok(library) => {
                     ui.library = library;
-                    ui.flash_status.set_text("Firmware copied to this computer");
+                    ui.flash_status.set_text("Firmware imported and selected. Auto-flash is off.");
                 }
                 Err(error) if error.is::<ChooseChip>() => {
                     ui.dialog_open = true;

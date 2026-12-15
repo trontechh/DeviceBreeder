@@ -1,15 +1,24 @@
 #!/usr/bin/env sh
 set -eu
+cd "$(dirname "$0")"
 
-if [ -x ".venv/bin/python" ]; then
-  PYTHON_BIN=".venv/bin/python"
-elif command -v python3 >/dev/null 2>&1; then
-  PYTHON_BIN=python3
-elif command -v python >/dev/null 2>&1; then
-  PYTHON_BIN=python
-else
-  echo "Error: neither 'python3' nor 'python' was found in PATH." >&2
-  exit 1
+require_cargo() {
+    if ! command -v cargo >/dev/null 2>&1; then
+        echo "Building DeviceBreeder requires Rust 1.95+ and Cargo. See README.md or https://rustup.rs/." >&2
+        exit 1
+    fi
+}
+
+# With no arguments, open the native app. Otherwise forward a CLI command.
+if [ "$#" -gt 0 ]; then
+    if [ "$1" = "--server" ]; then shift; set -- serve "$@"; fi
+    if [ -x dist/devicebreeder ]; then exec ./dist/devicebreeder "$@"; fi
+    require_cargo
+    exec cargo run --locked --release --manifest-path backend/Cargo.toml -- "$@"
 fi
-
-exec "$PYTHON_BIN" -m devicebreeder --host 127.0.0.1 --port 8787 "$@"
+if [ "$(uname -s)" = Darwin ] && [ -x dist/DeviceBreeder.app/Contents/MacOS/DeviceBreeder ]; then
+    exec open dist/DeviceBreeder.app
+fi
+if [ -x dist/devicebreeder-desktop ]; then exec ./dist/devicebreeder-desktop; fi
+require_cargo
+exec cargo run --locked --release --manifest-path desktop/Cargo.toml

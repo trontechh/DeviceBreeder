@@ -1,6 +1,0 @@
-.gradle/
-.deps/
-**/build/
-**/.cxx/
-local.properties
-DeviceBreeder-OTG.apk

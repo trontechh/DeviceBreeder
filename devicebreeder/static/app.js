@@ -17,7 +17,7 @@ const state = {
     reopen_monitor_after_flash: false,
   },
   branding: {
-    company_name: "PrimivTech",
+    company_name: "DeviceBreeder",
     app_name: "DeviceBreeder",
     has_logo: false,
   },
@@ -229,7 +229,7 @@ function initializeTabs() {
 }
 
 function syncControls() {
-  els.companyName.textContent = state.branding.company_name || "PrimivTech";
+  els.companyName.textContent = state.branding.company_name || "DeviceBreeder";
   els.appName.textContent = state.branding.app_name || "DeviceBreeder";
   els.scanDir.value = state.settings.package_scan_dir || "";
   els.monitorBaud.value = String(state.settings.default_monitor_baud || 115200);
@@ -250,7 +250,7 @@ function syncControls() {
   } else {
     els.brandLogo.hidden = true;
     els.brandFallback.hidden = false;
-    els.brandFallback.textContent = (state.branding.company_name || "PT").slice(0, 2).toUpperCase();
+    els.brandFallback.textContent = "DB";
   }
 }
 

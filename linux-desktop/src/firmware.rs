@@ -184,9 +184,7 @@ impl Store {
                 images: package.parts.len(),
             };
             fs::rename(&staging, &destination)?;
-            if library.packages.is_empty() {
-                library.selected = Some(id);
-            }
+            library.selected = Some(id);
             library.packages.insert(0, saved);
             self.save_library(&library)?;
             Ok(library)
@@ -776,10 +774,12 @@ mod tests {
         let first = store.import(&source, store.library()?, None)?;
         let first_id = first.selected.unwrap();
         let second = store.import(&source, first, None)?;
-        assert_eq!(second.selected, Some(first_id));
+        let second_id = second.packages[0].id;
+        assert_eq!(second.selected, Some(second_id));
+        assert_eq!(store.library()?.selected, Some(second_id));
         assert_eq!(second.packages.len(), 2);
         let last = store.remove(second, first_id)?;
-        assert!(last.selected.is_none());
+        assert_eq!(last.selected, Some(second_id));
         assert!(
             !store
                 .root
@@ -851,7 +851,7 @@ mod tests {
         let saved = store.library()?;
         assert_eq!(saved.packages.len(), 2);
         let active = saved.active().unwrap();
-        assert_eq!(active.folder, "download");
+        assert_eq!(active.folder, "wrapper");
         assert_eq!(saved.packages[0].folder, "wrapper");
         assert_eq!(fs::read(&store.package(active)?.parts[0].file)?, image);
         assert_eq!(fs::read_dir(&firmware)?.count(), 2);

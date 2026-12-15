@@ -1,0 +1,19 @@
+[package]
+name = "devicebreeder-desktop"
+version = "1.2.0"
+edition = "2024"
+rust-version = "1.95"
+publish = false
+
+[dependencies]
+tao = "0.34"
+wry = "0.53"
+anyhow = "1"
+devicebreeder = { path = "../backend" }
+tokio = { version = "1", features = ["rt-multi-thread"] }
+
+[profile.release]
+strip = true
+
+[build-dependencies]
+winresource = { version = "0.1", default-features = false }

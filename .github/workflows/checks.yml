@@ -1,0 +1,78 @@
+name: DeviceBreeder checks
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Rust and dashboard (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-latest, windows-latest]
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Install Linux USB and WebView libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libudev-dev libgtk-3-dev libwebkit2gtk-4.1-dev
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        if: runner.os == 'Linux'
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Rebuild the embedded dashboard
+        if: runner.os == 'Linux'
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run build
+          node notices.mjs
+          git diff --exit-code -- ../devicebreeder/static/dist ../docs/dashboard-notices.txt
+          test -z "$(git ls-files --others --exclude-standard -- ../devicebreeder/static/dist)"
+      - name: Select stable Rust
+        run: rustup update stable --no-self-update
+      - name: Test the service
+        run: cargo +stable test --locked --manifest-path backend/Cargo.toml
+      - name: Test the desktop shell
+        run: cargo +stable test --locked --manifest-path desktop/Cargo.toml
+      - name: Build the CLI
+        run: cargo +stable build --locked --manifest-path backend/Cargo.toml
+      - name: Check the Windows launcher
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item target/debug/devicebreeder.exe dist/devicebreeder.exe
+          $version = .\start_devicebreeder.bat --version
+          if ($LASTEXITCODE -ne 0 -or "$version" -notmatch '^devicebreeder ') { throw "CLI version failed" }
+          $usage = .\start_devicebreeder.bat --server --help
+          if ($LASTEXITCODE -ne 0 -or "$usage" -notmatch '--port') { throw "Server help failed" }
+      - name: Check the Unix launcher
+        if: runner.os != 'Windows'
+        run: |
+          mkdir -p dist
+          cp target/debug/devicebreeder dist/
+          ./start_devicebreeder.sh --version | grep -q '^devicebreeder '
+          ./start_devicebreeder.sh --server --help | grep -q -- '--port'
+      - name: Run the dashboard and factory layout tests
+        if: runner.os == 'Linux'
+        working-directory: frontend
+        env:
+          DEVICEBREEDER_BIN: ${{ github.workspace }}/target/debug/devicebreeder
+        run: |
+          npx playwright install --with-deps chromium
+          npm run test:desktop
+          npm run screenshots

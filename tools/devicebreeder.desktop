@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=DeviceBreeder
+Comment=Flash and verify ESP32 and ESP32-S3 boards over USB
+Exec=/usr/lib/devicebreeder/devicebreeder-desktop
+Icon=io.github.trontechh.DeviceBreeder
+Terminal=false
+Categories=Development;Electronics;
+StartupNotify=true
+StartupWMClass=devicebreeder-desktop

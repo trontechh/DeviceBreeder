@@ -44,16 +44,14 @@ class StateStore:
     async def _broadcast(self, payload: dict[str, Any]) -> None:
         async with self._lock:
             listeners = list(self._listeners)
-        stale: list[asyncio.Queue[dict[str, Any]]] = []
         for queue in listeners:
-            try:
+            if queue.full():
+                # Replace an obsolete backlog with the latest complete state.
+                while not queue.empty():
+                    queue.get_nowait()
+                queue.put_nowait({"type": "snapshot", "data": await self.get_snapshot()})
+            else:
                 queue.put_nowait(payload)
-            except asyncio.QueueFull:
-                stale.append(queue)
-        if stale:
-            async with self._lock:
-                for queue in stale:
-                    self._listeners.discard(queue)
 
     async def get_snapshot(self) -> dict[str, Any]:
         async with self._lock:
@@ -148,7 +146,13 @@ class StateStore:
             selected_path = str(package.manifest_path) if package else None
             updated_devices = []
             for device in self._devices.values():
-                if device.selected_package == selected_name and device.selected_package_path == selected_path:
+                if device.active or device.queued:
+                    continue
+                if package and device.status == "completed" and device.last_successful_firmware != package.fingerprint:
+                    device.status = "ready" if device.connected else "disconnected"
+                    device.progress = 0
+                    device.message = "New firmware selected"
+                elif device.selected_package == selected_name and device.selected_package_path == selected_path:
                     continue
                 device.selected_package = selected_name
                 device.selected_package_path = selected_path

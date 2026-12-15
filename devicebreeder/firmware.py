@@ -3,9 +3,12 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import re
 import shlex
+import shutil
 import sys
 import uuid
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Iterable, Sequence
 
@@ -43,13 +46,18 @@ def _normalize_path(base_dir: Path, value: str) -> Path:
     return path
 
 
+MAX_FLASH = 64 * 1024 * 1024
+SECTOR = 4096
+
+
 def normalize_address(address: str | int) -> str:
-    if isinstance(address, int):
-        return f"0x{address:08x}"
+    if type(address) not in (str, int):
+        raise ValueError("Expected an integer flash address")
     text = str(address).strip()
-    if text.lower().startswith("0x"):
-        return f"0x{int(text, 16):08x}"
-    return f"0x{int(text):08x}"
+    value = int(text, 16 if text.lower().startswith("0x") else 10)
+    if not 0 <= value < MAX_FLASH or value % 4:
+        raise ValueError("Flash address is outside the device or unaligned")
+    return f"0x{value:08x}"
 
 
 def normalize_chip_name(chip: str | None) -> str | None:
@@ -79,7 +87,7 @@ def chips_compatible(package_chip: str | None, detected_chip: str | None) -> boo
     return normalized_package == normalized_detected
 
 
-def _coerce_parts(parts_raw: Any, base_dir: Path) -> tuple[list[FirmwarePart], list[str], list[str]]:
+def _coerce_parts(parts_raw: Any, base_dir: Path, *, local_only: bool) -> tuple[list[FirmwarePart], list[str], list[str]]:
     parts: list[FirmwarePart] = []
     errors: list[str] = []
     warnings: list[str] = []
@@ -113,9 +121,21 @@ def _coerce_parts(parts_raw: Any, base_dir: Path) -> tuple[list[FirmwarePart], l
         except Exception:
             errors.append(f"Invalid part address for entry {index}: {address!r}")
             continue
-        resolved_file = _normalize_path(base_dir, str(file_value))
-        if not resolved_file.exists():
-            errors.append(f"Part file not found: {resolved_file}")
+        if not isinstance(file_value, str):
+            errors.append(f"Invalid filename for part {index}.")
+            continue
+        try:
+            if local_only:
+                if file_value.startswith("~") or ":" in file_value or "\\" in file_value or ".." in file_value.split("/"):
+                    raise ValueError("Expected a package-relative path")
+            resolved_file = _normalize_path(base_dir, file_value)
+            if local_only and (Path(file_value).is_absolute() or not resolved_file.is_relative_to(base_dir)):
+                raise ValueError("File must be inside the package")
+            if not resolved_file.is_file():
+                errors.append(f"Part file not found: {file_value}")
+                continue
+        except (ValueError, RuntimeError, OSError) as exc:
+            errors.append(f"Invalid part path {file_value!r}: {exc}")
             continue
         parts.append(FirmwarePart(address=normalized_address, file=resolved_file))
 
@@ -126,7 +146,9 @@ def _coerce_parts(parts_raw: Any, base_dir: Path) -> tuple[list[FirmwarePart], l
 
 def _load_manifest_dict(manifest_path: Path) -> dict[str, Any]:
     try:
-        raw = json.loads(manifest_path.read_text(encoding="utf-8"))
+        if manifest_path.stat().st_size > 1024 * 1024:
+            raise FirmwarePackageError("Manifest exceeds 1 MiB.")
+        raw = json.loads(manifest_path.read_text(encoding="utf-8-sig"))
     except json.JSONDecodeError as exc:
         raise FirmwarePackageError(f"Invalid JSON in manifest: {manifest_path}") from exc
     except (OSError, UnicodeError) as exc:
@@ -136,16 +158,75 @@ def _load_manifest_dict(manifest_path: Path) -> dict[str, Any]:
     return raw
 
 
-def validate_firmware_package(manifest_path: str | Path) -> PackageValidationResult:
+def _flag(raw: dict[str, Any], key: str, alias: str, errors: list[str]) -> bool:
+    values = [raw[k] for k in (key, alias) if k in raw]
+    if any(type(v) is not bool for v in values):
+        errors.append(f"{key} must be a JSON boolean (true or false, without quotes).")
+        return False
+    if len(set(values)) > 1:
+        errors.append(f"Conflicting {key} and {alias} values.")
+        return False
+    return values[0] if values else False
+
+
+def _extra_args(raw: dict[str, Any], errors: list[str]) -> list[str]:
+    args = raw.get("extra_esptool_args", raw.get("extra_args", []))
+    if not isinstance(args, list) or not all(isinstance(arg, str) for arg in args):
+        errors.append("extra_esptool_args must be an array of strings.")
+        return []
+    tokens = iter(args)
+    for option in tokens:
+        if option in {"--flash-mode", "--flash-size", "--flash-freq"}:
+            if not re.fullmatch(r"[A-Za-z0-9_.]+", next(tokens, "")):
+                errors.append(f"Missing or invalid value for {option}.")
+        elif option not in {"--no-compress", "-u", "-z", "--compress", "--force", "--encrypt"}:
+            errors.append(f"Unexpected argument {option!r}. Use the dedicated erase_all and skip_flashed fields.")
+    return args
+
+
+def _validate_layout(parts: list[FirmwarePart], raw: dict[str, Any], errors: list[str]) -> str:
+    chip = normalize_chip_name(raw.get("chip"))
+    capacity = MAX_FLASH
+    declared = str(raw.get("flash_size", raw.get("flashSize", "detect"))).lower().replace(" ", "")
+    if declared not in {"keep", "detect"}:
+        match = re.fullmatch(r"([0-9]{1,10})(kb|mb)?", declared)
+        if match:
+            capacity = int(match[1]) * {"kb": 1024, "mb": 1024 ** 2, None: 1}[match[2]]
+        if not match or not 0 < capacity <= MAX_FLASH:
+            errors.append("Invalid declared flash size.")
+    end = 0
+    for part in parts:
+        address = int(part.address, 16)
+        size = part.file.stat().st_size
+        if not size or address + size > capacity:
+            errors.append(f"{part.file.name} is empty or exceeds flash capacity.")
+        if address < end:
+            errors.append(f"Flash parts overlap or share an erase sector at {part.address}.")
+        end = ((address + size + SECTOR - 1) // SECTOR) * SECTOR
+        with part.file.open("rb") as handle:
+            header = handle.read(24)
+        if len(header) == 24 and header[0] == 0xE9 and 1 <= header[1] <= 16:
+            image_chip = {0: "esp32", 9: "esp32s3"}.get(int.from_bytes(header[12:14], "little"))
+            if not image_chip or (chip and chip != image_chip):
+                errors.append(f"Unsupported or mismatched image chip in {part.file.name}.")
+            else:
+                chip = image_chip
+    return chip or "auto"
+
+
+def validate_firmware_package(manifest_path: str | Path, *, local_only: bool = False) -> PackageValidationResult:
+    try:
+        return _validate_manifest(manifest_path, local_only=local_only)
+    except (FirmwarePackageError, OSError, ValueError, RuntimeError, OverflowError) as exc:
+        return PackageValidationResult(manifest_path=Path(manifest_path), ok=False, errors=[str(exc)])
+
+
+def _validate_manifest(manifest_path: str | Path, *, local_only: bool) -> PackageValidationResult:
     manifest = Path(manifest_path).expanduser().resolve()
     if not manifest.exists():
         return PackageValidationResult(manifest_path=manifest, ok=False, errors=[f"Manifest not found: {manifest}"])
 
-    try:
-        raw = _load_manifest_dict(manifest)
-    except FirmwarePackageError as exc:
-        return PackageValidationResult(manifest_path=manifest, ok=False, errors=[str(exc)])
-
+    raw = _load_manifest_dict(manifest)
     base_dir = manifest.parent
     errors: list[str] = []
     warnings: list[str] = []
@@ -158,27 +239,32 @@ def validate_firmware_package(manifest_path: str | Path) -> PackageValidationRes
                 warnings.append(f"Using legacy manifest key '{key}'.")
             break
 
-    parts, part_errors, part_warnings = _coerce_parts(parts_raw, base_dir)
+    parts, part_errors, part_warnings = _coerce_parts(parts_raw, base_dir, local_only=local_only)
     errors.extend(part_errors)
     warnings.extend(part_warnings)
 
-    merged_raw = raw.get("merged_file") or raw.get("merged")
+    merged_part = None
+    merged_raw = raw.get("merged_file", raw.get("merged"))
     if merged_raw is not None:
         if not isinstance(merged_raw, dict):
             errors.append("'merged_file' must be an object when provided.")
         else:
-            merged_parts, merged_errors, merged_warnings = _coerce_parts([merged_raw], base_dir)
+            merged_parts, merged_errors, merged_warnings = _coerce_parts([merged_raw], base_dir, local_only=local_only)
             errors.extend(merged_errors)
             warnings.extend(merged_warnings)
             if merged_parts:
+                merged_part = merged_parts[0]
                 parts.extend(merged_parts)
 
     if not parts:
         errors.append("Manifest must define at least one flash part.")
 
+    chip = _validate_layout([merged_part] if merged_part else parts, raw, errors)
     baud_rate_raw = raw.get("baud_rate", raw.get("baud", 921600))
     try:
         baud_rate = int(baud_rate_raw)
+        if not 1200 <= baud_rate <= 4000000:
+            raise ValueError
     except (TypeError, ValueError):
         errors.append(f"Invalid baud rate: {baud_rate_raw!r}")
         baud_rate = 921600
@@ -186,13 +272,14 @@ def validate_firmware_package(manifest_path: str | Path) -> PackageValidationRes
     metadata = {
         "name": str(raw.get("name") or manifest.parent.name),
         "version": str(raw.get("version")) if raw.get("version") is not None else None,
-        "chip": str(raw.get("chip") or "auto"),
+        "chip": chip,
         "baud_rate": baud_rate,
         "before": str(raw.get("before", raw.get("reset_before", "default-reset"))),
         "after": str(raw.get("after", raw.get("reset_after", "hard-reset"))),
-        "erase_all": bool(raw.get("erase_all", raw.get("erase", False))),
-        "skip_flashed": bool(raw.get("skip_flashed", raw.get("skip", False))),
-        "extra_esptool_args": [str(item) for item in raw.get("extra_esptool_args", raw.get("extra_args", []))],
+        "application_only": raw.get("application_only") is True,
+        "erase_all": _flag(raw, "erase_all", "erase", errors),
+        "skip_flashed": _flag(raw, "skip_flashed", "skip", errors),
+        "extra_esptool_args": _extra_args(raw, errors),
     }
 
     return PackageValidationResult(
@@ -202,26 +289,18 @@ def validate_firmware_package(manifest_path: str | Path) -> PackageValidationRes
         warnings=warnings,
         parts=parts,
         metadata=metadata,
+        merged_file=merged_part,
     )
 
 
-def load_firmware_package(manifest_path: str | Path) -> FirmwarePackage:
-    validation = validate_firmware_package(manifest_path)
+def load_firmware_package(manifest_path: str | Path, *, local_only: bool = False) -> FirmwarePackage:
+    validation = validate_firmware_package(manifest_path, local_only=local_only)
     if not validation.ok:
         raise FirmwarePackageError("; ".join(validation.errors))
 
     metadata = validation.metadata
     manifest = validation.manifest_path
-    raw = _load_manifest_dict(manifest)
-    base_dir = manifest.parent
-
-    merged_part: FirmwarePart | None = None
-    merged_raw = raw.get("merged_file") or raw.get("merged")
-    if isinstance(merged_raw, dict):
-        merged_parts, _, _ = _coerce_parts([merged_raw], base_dir)
-        if merged_parts:
-            merged_part = merged_parts[0]
-
+    merged_part = validation.merged_file
     package = FirmwarePackage(
         manifest_path=manifest,
         name=str(metadata["name"]),
@@ -230,8 +309,9 @@ def load_firmware_package(manifest_path: str | Path) -> FirmwarePackage:
         baud_rate=int(metadata["baud_rate"]),
         before=str(metadata["before"]),
         after=str(metadata["after"]),
-        erase_all=bool(metadata["erase_all"]),
-        skip_flashed=bool(metadata["skip_flashed"]),
+        application_only=metadata["application_only"],
+        erase_all=metadata["erase_all"],
+        skip_flashed=metadata["skip_flashed"],
         extra_esptool_args=[str(item) for item in metadata["extra_esptool_args"]],
         parts=validation.parts if merged_part is None else [part for part in validation.parts if part != merged_part],
         merged_file=merged_part,
@@ -269,8 +349,11 @@ def package_catalog_entry(manifest_path: str | Path) -> PackageCatalogEntry:
     metadata = validation.metadata
     fingerprint: str | None = None
     if validation.ok:
-        with _suppress_package_error():
+        try:
             fingerprint = load_firmware_package(manifest_path).fingerprint
+        except (FirmwarePackageError, OSError) as exc:
+            validation.ok = False
+            validation.errors.append(str(exc))
     return PackageCatalogEntry(
         manifest_path=validation.manifest_path,
         name=str(metadata.get("name") or validation.manifest_path.parent.name),
@@ -284,20 +367,15 @@ def package_catalog_entry(manifest_path: str | Path) -> PackageCatalogEntry:
     )
 
 
-class _suppress_package_error:
-    def __enter__(self) -> None:
-        return None
-
-    def __exit__(self, exc_type, exc, tb) -> bool:
-        return exc is not None and issubclass(exc_type, FirmwarePackageError)
-
-
 def scan_firmware_packages(root_dir: str | Path) -> list[PackageCatalogEntry]:
     root = Path(root_dir).expanduser().resolve()
-    if not root.exists():
+    if not root.is_dir():
         raise FirmwarePackageError(f"Package scan directory not found: {root}")
 
-    manifests = sorted(path for path in root.rglob("devicebreeder-package.json") if ".devicebreeder-trash" not in path.parts)
+    manifests = sorted(
+        path for path in root.rglob("devicebreeder-package.json")
+        if not any(p == ".devicebreeder-trash" or p.startswith(".devicebreeder-import-") for p in path.parts)
+    )
     entries = [package_catalog_entry(manifest) for manifest in manifests]
     entries.sort(key=lambda item: (not item.ok, item.name.lower(), str(item.manifest_path).lower()))
     logger.info(
@@ -344,7 +422,7 @@ def archive_firmware_package(manifest_path: Path, catalog: Iterable[PackageCatal
     return recovery
 
 
-def compute_fingerprint(package: FirmwarePackage) -> str:
+def compute_fingerprint(package: FirmwarePackage, *, copies: dict[Path, Path] | None = None) -> str:
     digest = hashlib.sha256()
     payload = {
         "name": package.name,
@@ -353,6 +431,7 @@ def compute_fingerprint(package: FirmwarePackage) -> str:
         "baud_rate": package.baud_rate,
         "before": package.before,
         "after": package.after,
+        "application_only": package.application_only,
         "erase_all": package.erase_all,
         "skip_flashed": package.skip_flashed,
         "extra_esptool_args": package.extra_esptool_args,
@@ -369,8 +448,28 @@ def compute_fingerprint(package: FirmwarePackage) -> str:
 
     for file_path in files:
         digest.update(file_path.name.encode("utf-8"))
-        digest.update(file_path.read_bytes())
+        source = copies[file_path] if copies else file_path
+        with source.open("rb") as handle:
+            while block := handle.read(1024 * 1024):
+                digest.update(block)
     return digest.hexdigest()
+
+
+def stage_firmware(package: FirmwarePackage, directory: Path) -> FirmwarePackage:
+    """Flash a private snapshot only if its bytes match the selected fingerprint."""
+    copies: dict[Path, Path] = {}
+    parts = [package.merged_file] if package.merged_file else package.parts
+    for index, part in enumerate(parts):
+        if part.file not in copies:
+            target = directory / f"{index}.bin"
+            shutil.copyfile(part.file, target)
+            copies[part.file] = target
+    if compute_fingerprint(package, copies=copies) != package.fingerprint:
+        raise FirmwarePackageError("Firmware changed after selection. Review and select the package again.")
+    staged = [replace(part, file=copies[part.file]) for part in parts]
+    if package.merged_file:
+        return replace(package, merged_file=staged[0])
+    return replace(package, parts=staged)
 
 
 def build_esptool_command(
@@ -399,9 +498,15 @@ def build_esptool_command(
         command.extend(["--chip", chip])
 
     command.append("write-flash")
-    if erase_all_override if erase_all_override is not None else package.erase_all:
+    erase = package.erase_all if erase_all_override is None else erase_all_override
+    skip = package.skip_flashed if skip_flashed_override is None else skip_flashed_override
+    if type(erase) is not bool or type(skip) is not bool:
+        raise FirmwarePackageError("Erase and skip options must be booleans.")
+    if erase and package.application_only:
+        raise FirmwarePackageError("Full-chip erase is incompatible with an application-only update.")
+    if erase:
         command.append("--erase-all")
-    if skip_flashed_override if skip_flashed_override is not None else package.skip_flashed:
+    if skip:
         command.append("--skip-flashed")
     command.extend(package.extra_esptool_args)
 

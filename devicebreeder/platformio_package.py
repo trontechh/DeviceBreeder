@@ -6,6 +6,7 @@ import logging
 import re
 import shutil
 import subprocess
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from shutil import which
@@ -47,6 +48,8 @@ def create_package_from_platformio_project(request: PlatformioPackageRequest) ->
     environment = (request.environment or "").strip() or _detect_platformio_environment(project_dir)
     project_dir = _normalize_project_dir(project_dir, environment=environment)
     output_dir = request.output_dir.expanduser().resolve() if request.output_dir is not None else _default_output_dir(request.name)
+    if environment in {".", ".."} or "/" in environment or "\\" in environment or ":" in environment:
+        raise FirmwarePackageError("Choose one PlatformIO environment name.")
     build_dir = project_dir / ".pio" / "build" / environment
     if not build_dir.exists():
         raise FirmwarePackageError(f"Build directory not found: {build_dir}")
@@ -63,39 +66,58 @@ def create_package_from_platformio_project(request: PlatformioPackageRequest) ->
     if not parts:
         raise FirmwarePackageError(f"Unable to discover flash parts for environment '{environment}' in {build_dir}")
 
-    output_dir.mkdir(parents=True, exist_ok=True)
-    rewritten_parts: list[dict[str, str]] = []
-    copied_names: set[str] = set()
+    output_dir.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=output_dir.parent, prefix=".devicebreeder-import-") as tmp:
+        staging = Path(tmp) / "package"
+        staging.mkdir()
+        rewritten_parts: list[dict[str, str]] = []
+        copied_names: set[str] = set()
 
-    for part in parts:
-        source = Path(str(part["file"])).expanduser().resolve()
-        if not source.exists():
-            raise FirmwarePackageError(f"Flash part file not found: {source}")
+        for part in parts:
+            source = Path(str(part["file"])).expanduser().resolve()
+            if not source.is_file():
+                raise FirmwarePackageError(f"Flash part file not found: {source}")
 
-        destination = output_dir / source.name
-        if destination.name in copied_names and destination.resolve() != source:
-            destination = output_dir / f"{source.stem}_{len(copied_names)}{source.suffix}"
-        shutil.copy2(source, destination)
-        copied_names.add(destination.name)
-        rewritten_parts.append({"address": normalize_address(str(part["address"])), "file": destination.name})
+            destination = staging / source.name
+            suffix = 1
+            while destination.name.casefold() in copied_names:
+                destination = staging / f"{source.stem}_{suffix}{source.suffix}"
+                suffix += 1
+            shutil.copy2(source, destination)
+            copied_names.add(destination.name.casefold())
+            rewritten_parts.append({"address": normalize_address(str(part["address"])), "file": destination.name})
 
-    manifest = {
-        "name": request.name,
-        "version": request.version,
-        "chip": target_chip or "auto",
-        "baud_rate": int(request.baud_rate or recipe.get("baud_rate") or 921600),
-        "before": request.before or recipe.get("before") or "default-reset",
-        "after": request.after or recipe.get("after") or "hard-reset",
-        "skip_flashed": bool(request.skip_flashed if request.skip_flashed is not None else recipe.get("skip_flashed", False)),
-        "erase_all": bool(request.erase_all if request.erase_all is not None else recipe.get("erase_all", False)),
-        "extra_esptool_args": list(recipe.get("extra_esptool_args") or []),
-        "parts": rewritten_parts,
-        "source_environment": environment,
-        "source_project_dir": str(project_dir),
-    }
+        manifest = {
+            "name": request.name,
+            "version": request.version,
+            "chip": target_chip or "auto",
+            "baud_rate": int(request.baud_rate or recipe.get("baud_rate") or 921600),
+            "before": request.before or recipe.get("before") or "default-reset",
+            "after": request.after or recipe.get("after") or "hard-reset",
+            "skip_flashed": request.skip_flashed if request.skip_flashed is not None else recipe.get("skip_flashed", False),
+            "erase_all": request.erase_all if request.erase_all is not None else recipe.get("erase_all", False),
+            "extra_esptool_args": list(recipe.get("extra_esptool_args") or []),
+            "parts": rewritten_parts,
+            "source_environment": environment,
+            "source_project_dir": str(project_dir),
+        }
 
-    manifest_path = output_dir / "devicebreeder-package.json"
-    manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+        manifest_path = staging / "devicebreeder-package.json"
+        manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+        package = load_firmware_package(manifest_path, local_only=True)
+        # Preserve older versions and unrelated output files on every failure.
+        if output_dir.exists() and any(output_dir.iterdir()):
+            current = output_dir / manifest_path.name
+            if not current.is_file() or load_firmware_package(current, local_only=True).fingerprint != package.fingerprint:
+                output_dir = output_dir.with_name(f"{output_dir.name}-{package.fingerprint[:16]}")
+        manifest_path = output_dir / manifest_path.name
+        if output_dir.is_symlink():
+            raise FirmwarePackageError("The package destination must not be a symbolic link.")
+        if output_dir.exists() and any(output_dir.iterdir()):
+            if load_firmware_package(manifest_path, local_only=True).fingerprint != package.fingerprint:
+                raise FirmwarePackageError("Output package changed. Choose another output directory.")
+        else:
+            staging.replace(output_dir)
     package = load_firmware_package(manifest_path)
     package.source_environment = environment
     package.source_project_dir = project_dir
@@ -155,7 +177,7 @@ def _detect_platformio_environment(project_dir: Path) -> str:
 
 
 def _default_output_dir(name: str) -> Path:
-    safe_name = re.sub(r"[^A-Za-z0-9._-]+", "-", name).strip("-") or "firmware-package"
+    safe_name = re.sub(r"[^A-Za-z0-9._-]+", "-", name).strip("-.") or "firmware-package"
     return (Path.cwd() / safe_name).resolve()
 
 
@@ -249,7 +271,6 @@ def _discover_from_idedata_json(*, project_dir: Path, build_dir: Path, environme
 
 
 def _discover_from_platformio_envdump(*, project_dir: Path, build_dir: Path, environment: str) -> dict[str, Any]:
-    del build_dir
     commands: list[list[str]] = []
     if which("pio"):
         commands.append(["pio", "run", "-d", str(project_dir), "-e", environment, "-t", "envdump", "--json-output"])
@@ -267,7 +288,7 @@ def _discover_from_platformio_envdump(*, project_dir: Path, build_dir: Path, env
             payload = json.loads(completed.stdout)
         except json.JSONDecodeError:
             continue
-        recipe = _extract_recipe_from_structure(payload, base_dir=project_dir)
+        recipe = _extract_recipe_from_structure(payload, base_dir=build_dir)
         if recipe.get("parts"):
             recipe["source"] = "platformio-envdump"
             return recipe
@@ -370,7 +391,16 @@ def _extract_recipe_from_structure(raw: Any, *, base_dir: Path) -> dict[str, Any
 
     write_flash_args = _recursive_find_value(raw, {"write_flash_args", "upload_flags", "extra_esptool_args"})
     if isinstance(write_flash_args, list):
-        extra_args = [str(item) for item in write_flash_args if str(item).startswith("-")]
+        args = iter(map(str, write_flash_args))
+        for item in args:
+            if item in {"--flash-mode", "--flash-size", "--flash-freq"}:
+                extra_args.extend([item, next(args, "")])
+            elif item in {"--erase-all", "-e"}:
+                raise ValueError("Use the explicit erase_all field instead of embedding an erase flag.")
+            elif item in {"--skip-flashed", "-s"}:
+                metadata["skip_flashed"] = True
+            elif item.startswith("-"):
+                extra_args.append(item)
 
     metadata["parts"] = _dedupe_parts(parts)
     metadata["extra_esptool_args"] = extra_args
@@ -424,7 +454,7 @@ def _parts_from_candidate(value: Any, *, base_dir: Path) -> list[dict[str, str]]
 
 
 def _part_from_mapping(value: dict[str, Any], *, base_dir: Path) -> dict[str, str] | None:
-    address = value.get("address") or value.get("offset")
+    address = value.get("address", value.get("offset"))
     file_value = value.get("file") or value.get("path") or value.get("image")
     if address is None or file_value is None:
         return None
@@ -639,6 +669,16 @@ def _finalize_discovered_recipe(*, recipe: dict[str, Any], project_dir: Path, bu
         if boot_app0 is not None:
             parts.append({"address": "0x0000e000", "file": str(boot_app0.resolve())})
 
+    for part in parts:
+        source = Path(part["file"])
+        if not source.is_file() and source.name == "boot_app0.bin":
+            local_boot = _find_boot_app0(project_dir=project_dir, build_dir=build_dir)
+            if local_boot is None:
+                raise FirmwarePackageError(
+                    f"The build requires boot_app0.bin. Put the matching framework file in {build_dir} "
+                    "or rebuild this environment locally. No package was saved."
+                )
+            part["file"] = str(local_boot)
     finalized["parts"] = _dedupe_parts(parts)
     return finalized
 
@@ -689,17 +729,27 @@ def _normalize_esp32s3_parts(*, parts: list[dict[str, str]], project_dir: Path, 
 
 
 def _resolve_candidate_path(base_dir: Path, raw: str) -> Path:
-    path = Path(raw).expanduser()
-    if path.is_absolute():
-        return path.resolve()
-    candidate = (base_dir / path).resolve()
-    if candidate.exists():
-        return candidate
-    for parent in (base_dir.parent, base_dir.parent.parent if base_dir.parent.parent else base_dir.parent):
-        fallback = (parent / path).resolve()
-        if fallback.exists():
-            return fallback
-    return candidate
+    # Metadata shipped with a build often points at the original build machine.
+    # Prefer the selected environment's own files over stale absolute paths.
+    normalized = raw.replace("\\", "/")
+    path = Path(normalized).expanduser()
+    if "/.pio/build/" in normalized:
+        environment, _, relative = normalized.split("/.pio/build/", 1)[1].partition("/")
+        if environment != base_dir.name:
+            raise FirmwarePackageError(f"Recipe points at environment {environment}, expected {base_dir.name}.")
+        return (base_dir / relative).resolve()
+    if path.is_absolute() or re.match(r"^[a-zA-Z]:/", normalized):
+        local = base_dir / path.name
+        if local.is_file():
+            return local.resolve()
+        if path.is_absolute():
+            return path
+        return local.resolve()
+    for parent in (base_dir, *list(base_dir.parents)[:3]):
+        candidate = (parent / path).resolve()
+        if candidate.is_file():
+            return candidate
+    return (base_dir / path).resolve()
 
 
 def _first_existing(*paths: Path) -> Path | None:

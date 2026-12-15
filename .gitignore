@@ -18,3 +18,21 @@ node_modules/
 devicebreeder-package.json
 *.bin
 *.zip
+
+# Rust service and native shell
+/target/
+/backend/target/
+/desktop/target/
+
+# Local profiles, partial imports, keys and OS metadata
+.DS_Store
+Thumbs.db
+.devicebreeder-import-*/
+history.json
+settings.json
+service.lock
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks

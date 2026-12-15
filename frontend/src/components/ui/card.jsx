@@ -1,8 +1,10 @@
+import { GlassCard } from "@/components/liquid-glass/glass-card";
 import React from "react";
 import { cn } from "@/lib/utils";
 
+const cardOptics = { dark: { tintColor: "#142641", borderAlpha: 0.18 } };
 const Card = React.forwardRef(({ className, ...props }, ref) => (
-  <div ref={ref} className={cn("rounded-lg border border-border bg-card text-card-foreground shadow-xl", className)} {...props} />
+  <GlassCard ref={ref} optics={cardOptics} tint={0.68} className={cn("db-card rounded-[24px]", className)} {...props} />
 ));
 Card.displayName = "Card";
 
@@ -12,7 +14,7 @@ const CardHeader = React.forwardRef(({ className, ...props }, ref) => (
 CardHeader.displayName = "CardHeader";
 
 const CardTitle = React.forwardRef(({ className, ...props }, ref) => (
-  <h3 ref={ref} className={cn("text-sm font-semibold tracking-tight", className)} {...props} />
+  <h3 ref={ref} className={cn("db-heading", className)} {...props} />
 ));
 CardTitle.displayName = "CardTitle";
 

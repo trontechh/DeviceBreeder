@@ -152,7 +152,7 @@ class FirmwareDeletionTests(unittest.TestCase):
             catalog = scan_firmware_packages(root)
             rename = Path.rename
             def fail_manifest(source, target):
-                if source == manifest:
+                if source == manifest.resolve():
                     raise PermissionError("test permission failure")
                 return rename(source, target)
             with patch.object(Path, "rename", fail_manifest):

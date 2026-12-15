@@ -1,0 +1,75 @@
+name: Build installers
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    name: Package ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 55
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-24.04, ubuntu-24.04-arm, macos-latest]
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Install Linux packaging dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config libudev-dev libgtk-3-dev libwebkit2gtk-4.1-dev dpkg-dev desktop-file-utils
+      - name: Select stable Rust
+        run: rustup update stable --no-self-update
+      - name: Test service and shell
+        shell: bash
+        run: |
+          cargo +stable test --locked --manifest-path backend/Cargo.toml
+          cargo +stable test --locked --manifest-path desktop/Cargo.toml
+      - name: Build and test the Linux package
+        if: runner.os == 'Linux'
+        run: |
+          ./tools/build-linux.sh
+          sudo apt-get install -y ./dist/devicebreeder_*.deb
+          devicebreeder --version
+          test -x /usr/lib/devicebreeder/devicebreeder-desktop
+          sudo apt-get remove -y devicebreeder
+      - name: Build and test the Windows installer
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          if (-not (Get-Command makensis.exe -ErrorAction SilentlyContinue)) {
+            choco install nsis --yes --no-progress
+            if ($LASTEXITCODE) { throw 'NSIS installation failed' }
+          }
+          ./tools/build-windows.ps1
+          $setup = Get-Item dist/*-windows-x64-setup.exe
+          $result = Start-Process -FilePath $setup.FullName -ArgumentList '/S' -Wait -PassThru
+          if ($result.ExitCode) { throw "Setup failed with code $($result.ExitCode)" }
+          $app = Join-Path $env:LOCALAPPDATA 'Programs\DeviceBreeder'
+          & "$app\devicebreeder.exe" --version
+          if ($LASTEXITCODE) { throw 'Installed CLI failed' }
+          if (-not (Test-Path "$app\DeviceBreeder-Desktop.exe")) { throw 'Missing desktop app' }
+          $result = Start-Process -FilePath "$app\Uninstall.exe" -ArgumentList '/S' -Wait -PassThru
+          if ($result.ExitCode) { throw 'Uninstall failed' }
+      - name: Build the macOS bundle
+        if: runner.os == 'macOS'
+        run: |
+          ./tools/build-macos.sh
+          unzip -tq dist/DeviceBreeder-macOS.zip
+      - name: Save packages for review
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: DeviceBreeder-${{ matrix.os }}-${{ runner.arch }}
+          if-no-files-found: error
+          path: |
+            dist/*-windows-x64-setup.exe
+            dist/devicebreeder_*.deb
+            dist/DeviceBreeder-macOS.zip

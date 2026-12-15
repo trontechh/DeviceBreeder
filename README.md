@@ -1,452 +1,105 @@
 # DeviceBreeder
 
-DeviceBreeder is a local cross-platform ESP32 and ESP32-S3 flashing console (Windows, Linux, macOS) with a real-time browser UI, package discovery, PlatformIO package generation, multi-device flashing, and live serial monitoring.
+**Flash ESP32 and ESP32-S3 boards in parallel from one workstation.** Select a firmware package once, verify the first board, then keep the line moving by replacing each finished board as its USB port becomes available.
 
-The UI is branded as:
+**[Download v1.2.0](https://github.com/trontechh/DeviceBreeder/releases/tag/v1.2.0)** · [Install](docs/install.md) · [Build from source](#build-from-source) · [Run a batch](#run-a-batch) · [Factory guide](docs/factory.md) · [Package format](docs/firmware.md) · [Troubleshooting](#troubleshooting)
 
-- `PrimivTech`
-- `DeviceBreeder`
+![Four USB ports on the Devices screen. Two ESP32-S3 boards are flashing and two have completed verification.](docs/screenshots/batch.png)
 
-It is intended for local internal production use, where operators plug multiple boards into USB, select a firmware package from a scanned package library, flash devices in parallel, and monitor serial output without leaving the browser.
+*The screenshots use simulated boards, firmware and history. No firmware is bundled.*
 
-The runtime is a single process: FastAPI serves both backend APIs and the built React UI from the same server.
+## Get started
 
-The repository also includes [DeviceBreeder OTG for Android](android/README.md) and [DeviceBreeder for Linux](linux-desktop/README.md).
+Choose the download for your workstation. Each package includes the dashboard and runs locally. Read the [installation guide](docs/install.md) for prerequisites and [verify the first board](#3-verify-the-first-board) before starting a batch.
 
-## ESP32 / ESP32-S3 and smooth live updates
+| Workstation | Download v1.2.0 | Start |
+| --- | --- | --- |
+| Windows x64 | [Setup EXE](https://github.com/trontechh/DeviceBreeder/releases/download/v1.2.0/DeviceBreeder-1.2.0-windows-x64-setup.exe) | Run setup, then open **DeviceBreeder** from Start. Requires WebView2. |
+| Debian or Ubuntu | [x64 DEB](https://github.com/trontechh/DeviceBreeder/releases/download/v1.2.0/devicebreeder_1.2.0_amd64.deb) · [ARM64 DEB](https://github.com/trontechh/DeviceBreeder/releases/download/v1.2.0/devicebreeder_1.2.0_arm64.deb) | [Install with APT](docs/install.md#debian-and-ubuntu-linux), then open **DeviceBreeder** from the application menu. |
+| macOS 13+ on Apple silicon | [Mac ZIP](https://github.com/trontechh/DeviceBreeder/releases/download/v1.2.0/DeviceBreeder-macOS.zip) | Extract the ZIP and move `DeviceBreeder.app` to Applications. |
 
-- Use **Target chip** when creating a package: auto-detect from the build, ESP32, or ESP32-S3. The package retains its target, and an explicit selection that conflicts with the build is rejected.
-- The selected PlatformIO environment determines the chip in projects with multiple environments. Classic ESP32 packages use the `0x1000` bootloader offset; ESP32-S3 uses `0x0`. Both include `boot_app0.bin` at `0xe000` when available.
-- Classic esptool descriptions such as `ESP32-D0WDQ6-V3` and S3 descriptions such as `ESP32-S3 (QFN56)` are matched to their chip families before flashing. ESP32 and ESP32-S3 firmware are not interchangeable.
-- The Firmware Library can filter packages by chip family.
-- Idle USB scans no longer broadcast unchanged device records. Device rows keep their first-seen order, live UI updates are batched, progress changes animate, and branding assets reload only when the asset changes.
+The Windows installer is unsigned. The Mac app is ad hoc signed and has not been notarized. Compare your download with the [SHA-256 checksums](https://github.com/trontechh/DeviceBreeder/releases/download/v1.2.0/SHA256SUMS.txt). On Intel Macs, [build from source](#build-from-source).
 
-## Deleting firmware
+## Build from source
 
-Click **Delete Firmware** on a Firmware Library card to remove that package. Deletion is blocked while any flash job is queued or running. Deleting the selected package clears the current and remembered selection.
+Use these instructions for a Git checkout or a source ZIP. The first build downloads dependencies and can take several minutes. Subsequent runs can work offline. Node.js is only needed for dashboard development.
 
-The manifest and its local, unshared firmware files move to `<package-folder>/.devicebreeder-trash/<id>/`. This is a recovery archive: unrelated files, binaries outside the package folder, and binaries referenced by another package in the current library remain in place. Invalid manifests can also be removed; binaries that cannot be identified remain in place.
+### 1. Prepare the workstation
 
-Recovery folders are excluded from package scans. The UI displays the recovery location after deletion. To restore a package, move the archived files back to their original relative paths in the package folder and scan again. Avoid overwriting a newer package when restoring.
+Install [Git](https://git-scm.com/downloads) and [Rust with Cargo](https://rustup.rs/) (Rust 1.95 or newer). Use the current stable Rust toolchain. You also need the platform tools below.
 
-The API equivalent is `POST /api/packages/delete` with `{"path":"/path/to/devicebreeder-package.json"}`. It accepts only a manifest in the current library and returns its `recovery_path`.
+| Platform | Build requirements |
+| --- | --- |
+| macOS | Install the Xcode Command Line Tools with `xcode-select --install`. The app bundle targets macOS 13 or newer. |
+| Windows | Use the [MSVC toolchain](https://rust-lang.org/tools/install/) with the **Desktop development with C++** workload and Windows SDK. Install the [WebView2 Runtime](https://developer.microsoft.com/en-us/microsoft-edge/webview2/) if missing. |
+| Linux | Install a C build toolchain, [libudev](https://github.com/serialport/serialport-rs#dependencies), pkg-config, GTK 3 and [WebKitGTK 4.1](https://github.com/tauri-apps/wry#platform-specific-notes). |
 
-## What changed in `0.2.0`
+On Ubuntu 24.04, run these commands in a terminal.
 
-- Package discovery now scans a local directory for `devicebreeder-package.json` files
-- The UI shows package cards instead of requiring a raw manifest path every time
-- Package validation is surfaced in the UI and CLI
-- PlatformIO package generation is more robust and can derive flash parts from recipe files, `idedata.json`, PlatformIO envdump, or build-artifact fallback
-- ESP32-S3 fallback packaging now supports:
-  - `0x00000000 -> bootloader.bin`
-  - `0x00008000 -> partitions.bin`
-  - `0x0000e000 -> boot_app0.bin`
-  - `0x00010000 -> firmware.bin`
-- Live serial monitor support was added with per-device buffers and port-collision handling
-- Device controls now include retry, refresh USB scan, clear completed, remove disconnected, clear all devices, and stop active jobs
-- The top bar supports automatic PrimivTech logo discovery with a safe placeholder fallback
-- CLI subcommands were added for serving, scanning, package creation, validation, and simple serial monitoring
-
-## Requirements
-
-- Python `3.10+`
-- `esptool`
-- `pyserial`
-- `fastapi`
-- `uvicorn`
-
-Install the project in your environment:
-
-```bash
-pip install -e .
+```sh
+sudo apt update
+sudo apt install build-essential pkg-config libudev-dev libgtk-3-dev libwebkit2gtk-4.1-dev
 ```
 
-## Run the server
+### 2. Open the app
 
-The default command still runs the server:
+Clone the repository once. If you downloaded the source ZIP, extract it and open a terminal in the folder containing `start_devicebreeder.sh`.
 
-```bash
-devicebreeder
+```sh
+git clone https://github.com/trontechh/DeviceBreeder.git
+cd DeviceBreeder
 ```
 
-You can also use the explicit subcommand:
+| Where to run | Desktop window | Local browser |
+| --- | --- | --- |
+| macOS or Linux terminal | `./start_devicebreeder.sh` | `./start_devicebreeder.sh --server` |
+| Windows PowerShell | `.\start_devicebreeder.bat` | `.\start_devicebreeder.bat --server` |
 
-```bash
-devicebreeder serve --host 127.0.0.1 --port 8787
-```
+Choose one mode per workstation profile. Both commands run from the repository root. In browser mode, open [127.0.0.1:8787](http://127.0.0.1:8787/) and leave the terminal running. Both modes use the same local firmware library. **Connected** means the dashboard can reach the local service. The **Connected devices** count tells you how many boards it sees.
 
-Root launch scripts are included:
+### 3. Verify the first board
 
-- Windows: `start_devicebreeder.bat`
-- Linux/macOS: `start_devicebreeder.sh`
+1. Leave **Auto-flash** off. Under **Devices**, click **Choose firmware file**. Select a trusted ZIP for the board. Importing validates and selects the package without writing to a board.
+2. Check **Active firmware** for the intended name, version and chip. Open **Firmware** to review the addresses. A full chip erase removes existing data.
+3. Connect one board with a USB data cable. Match its port to the row in **Devices** and click **Flash**. Keep it connected through verification.
+4. Wait for **completed**. Check the new firmware starts and performs the expected function. Use **Serial → Open Monitor** if the application prints a startup message. Close the monitor before starting the batch.
 
-Linux/macOS usage:
+> [!IMPORTANT]
+> For blank boards, use a complete package with the images and offsets from your build. A standalone BIN is only for an existing compatible installation with its application at `0x10000`. DeviceBreeder cannot infer the partition layout of a board from an application BIN.
 
-```bash
-sh ./start_devicebreeder.sh
-```
+## Run a batch
 
-Then open:
+| Production task | What to do |
+| --- | --- |
+| Start a tray of boards together | Set **Settings → Parallel flashes**, save, then click **Devices → Flash all ready**. Additional eligible boards wait for a free slot. |
+| Replace boards continuously | Disconnect unrelated devices. Enable **Auto-flash** in **Settings** and save. Already connected ready boards can start immediately. Replace each finished board after its port disconnects. |
+| Investigate an exception | Select the port to read its log. Correct the issue, then use **Flash** for one board or **Retry failed** for the failed group. |
+| End a run | Stop loading new boards. Wait for queued and active work to finish. Turn off **Auto-flash**, save and review **History**. |
 
-```text
-http://127.0.0.1:8787
-```
+The default is four parallel flashes. The best setting depends on your boards, image size, cables and hub. The [factory guide](docs/factory.md) covers station setup, duplicate detection, batch changes and measuring verified boards per hour.
 
-No separate frontend dev server is required for normal usage.
+### Firmware and traceability
 
-## Frontend build (only when editing UI)
+| [Firmware library](docs/screenshots/firmware.png) | [Flash history](docs/screenshots/history.png) |
+| --- | --- |
+| [![Firmware library showing two validated packages and the selected image offsets.](docs/screenshots/firmware.png)](docs/screenshots/firmware.png) | [![Flash history showing sample MAC addresses, versions, ports and durations with a date filter.](docs/screenshots/history.png)](docs/screenshots/history.png) |
+| Import a ZIP, BIN or folder. Inspect the chip and flash addresses before selecting a build. | Search by MAC, version, package, port or chip. Attempts expire after **24 hours**. |
 
-The UI source lives in `frontend/` and is built into `devicebreeder/static/dist/`.
+The [firmware guide](docs/firmware.md) covers package creation, PlatformIO builds, CLI commands, local storage and recovering deleted files.
 
-```bash
-cd frontend
-npm install
-npm run build
-```
+## Troubleshooting
 
-After build, launch with `devicebreeder` as usual.
+| Symptom | First check |
+| --- | --- |
+| `cargo` is missing | Reopen the terminal after installing Rust. Run `rustc --version` and `cargo --version`. |
+| No board appears | Check **Scan for devices**, try a known data cable, confirm the OS sees the USB serial port, then click **Refresh USB**. [See the waiting screen](docs/screenshots/dashboard.png). |
+| Port busy or permission denied | Close other serial tools. On Linux, check the device node's group and your current group membership. See [USB access](docs/factory.md#usb-access). |
+| **Flash all ready** is disabled | Select firmware with an explicit target chip. Close the serial monitor, turn off **Manual bootloader** and check for a supported ready port. |
+| Bootloader connection fails | With auto-flash off, hold **BOOT**, tap **EN/RESET**, release **BOOT**, enable **Manual bootloader** and flash the individual board. |
+| A second window cannot start | Close the other service using the same profile after its work finishes. For a busy browser port, pass `--server --port 0` and open the printed address. |
 
-## UI layout
+## Development and license
 
-The browser UI is organized into four main sections:
+See [Contributing](CONTRIBUTING.md) for builds, tests, screenshots and bug reports. The [standalone GTK edition](linux-desktop/README.md) and [previous Python implementation](docs/legacy-python.md) are separate from the desktop app described here.
 
-- `Header`
-  - PrimivTech branding
-  - automatic logo loading
-  - selected package summary
-  - watcher/server health badges
-- `Firmware Package`
-  - package scan directory
-  - package list and validation state
-  - selected package detail
-  - PlatformIO package creation form
-- `Connected Devices`
-  - real-time device table
-  - flash/retry/clear actions
-  - selected device detail and per-device flash log
-- `Serial Monitor`
-  - per-device serial output
-  - baud selection
-  - open/close/clear controls
-  - auto-scroll
-- `Activity Log`
-  - structured runtime events for scans, validation, flashing, monitoring, and errors
-
-## Package discovery
-
-DeviceBreeder now scans a local directory recursively for packages.
-
-A package is any folder that contains:
-
-- `devicebreeder-package.json`
-- one or more referenced binary files
-
-The default scan directory is the current working directory the server started from. You can change it in the UI by editing the package scan directory and clicking `Scan Packages`.
-
-The backend remembers the last scan directory and the last selected package in:
-
-- `%APPDATA%\DeviceBreeder\settings.json` on Windows
-- `~/Library/Application Support/DeviceBreeder/settings.json` on macOS
-- `$XDG_CONFIG_HOME/devicebreeder/settings.json` or `~/.config/devicebreeder/settings.json` on Linux
-
-## Package format
-
-The current manifest format is:
-
-```json
-{
-  "name": "warehouse-s3",
-  "version": "2026.04.14",
-  "chip": "esp32s3",
-  "baud_rate": 921600,
-  "before": "default-reset",
-  "after": "hard-reset",
-  "skip_flashed": false,
-  "erase_all": false,
-  "extra_esptool_args": [],
-  "parts": [
-    { "address": "0x00000000", "file": "bootloader.bin" },
-    { "address": "0x00008000", "file": "partitions.bin" },
-    { "address": "0x0000e000", "file": "boot_app0.bin" },
-    { "address": "0x00010000", "file": "firmware.bin" }
-  ]
-}
-```
-
-### Validation rules
-
-When a package is scanned or selected, DeviceBreeder validates:
-
-- manifest JSON structure
-- required address/file data
-- existence of each referenced file
-- chip / baud / reset / erase metadata
-- flash part list shown in the UI
-
-It also keeps best-effort backward compatibility for older manifests that use legacy keys such as `flash_files`, `images`, or `segments`.
-
-## Creating packages from PlatformIO
-
-The backend helper can build a package directly from:
-
-- a PlatformIO project directory
-- a selected environment name
-- package name
-- version
-- output folder
-
-### Discovery strategy
-
-Package generation tries these sources in order:
-
-1. known recipe files in `.pio/build/<env>/`
-   - `flasher_args.json`
-   - `flash_args`
-   - `flash_project_args`
-   - `upload_args`
-2. `.pio/build/<env>/idedata.json`
-3. PlatformIO `envdump` if `pio` or `platformio` is installed
-4. build-artifact fallback
-
-The fallback is especially important for local Windows setups where PlatformIO CLI may not be on `PATH` even though the project has already been built.
-
-### ESP32-S3 support
-
-For ESP32-S3 environments, the fallback packaging path supports the layout you requested when applicable:
-
-- `0x00000000 -> bootloader.bin`
-- `0x00008000 -> partitions.bin`
-- `0x0000e000 -> boot_app0.bin`
-- `0x00010000 -> firmware.bin`
-
-If `boot_app0.bin` is needed and not in the build directory, DeviceBreeder also searches common PlatformIO package locations such as `~/.platformio/packages/**/boot_app0.bin`.
-
-### CLI example
-
-```bash
-devicebreeder create-package \
-  --project-dir C:\projects\warehouse-fw \
-  --name warehouse-s3
-```
-
-`--env` is optional and is auto-detected when omitted.
-
-`--out` is optional and defaults to `<current working directory>/<package-name>`.
-
-### UI flow
-
-In the `Firmware Package` panel:
-
-1. fill in project directory
-2. optionally enter the PlatformIO environment
-3. enter package name and optional version
-4. optionally choose an output folder
-5. click `Create PlatformIO Package`
-
-If no output folder is set in the UI, DeviceBreeder defaults to `<DeviceBreeder root>/<package-name>`.
-
-After creation, the UI rescans packages and selects the new package automatically.
-
-## Flashing behavior
-
-The flashing pipeline now does the following:
-
-1. watches USB serial ports continuously
-2. detects connected devices
-3. probes the device with `esptool read-mac`
-4. extracts chip and MAC when possible
-5. validates package files before flashing
-6. warns clearly and aborts on chip mismatch when package and detected chip do not match
-7. closes the serial monitor on that port before flashing
-8. flashes using the exact address/file pairs from the selected package
-9. updates progress and status live
-10. marks success or failure in real time
-
-### Device states
-
-Main device states now include:
-
-- `detected`
-- `probing`
-- `ready`
-- `queued`
-- `flashing`
-- `verifying`
-- `completed`
-- `failed`
-- `disconnected`
-- `monitoring`
-
-## Serial monitor behavior
-
-The serial monitor is live in the browser UI and backed by the same websocket event stream as the flashing dashboard.
-
-Key behaviors:
-
-- select a monitor target device/port from the Serial Monitor panel and open the monitor
-- choose the baud rate, default `115200`
-- clear the monitor buffer without losing device state
-- auto-scroll can be toggled in the UI
-- recent monitor output is preserved per device
-- open/close transitions appear in the UI and activity log
-
-### Port collision protection
-
-Flashing and serial monitoring do not share the same serial port at the same time.
-
-When a flash starts:
-
-- the monitor for that port is closed automatically first
-- the device row and activity log show that transition
-- once flashing is finished, the port can be reopened from the UI
-- optional monitor reopen after flash is supported by backend settings
-
-## Device management controls
-
-The device panel includes:
-
-- `Flash All Ready`
-- `Retry Failed`
-- `Refresh USB Scan`
-- `Clear Completed`
-- `Remove Disconnected`
-- `Clear All Devices`
-- `Start Watcher`
-- `Stop Watcher`
-
-Per-device controls include:
-
-- flash selected device
-- open or close monitor
-- stop active flashing job
-- clear the device flash log
-
-### Clear all devices
-
-`Clear All Devices` safely clears the UI/state store and cancels queued or active jobs first. If boards are still physically connected, they can reappear on the next scan, which is expected.
-
-## CLI commands
-
-### Run the server
-
-```bash
-devicebreeder serve --host 127.0.0.1 --port 8787
-```
-
-### Scan packages
-
-```bash
-devicebreeder scan-packages --dir C:\firmware\packages
-```
-
-### Validate a package
-
-```bash
-devicebreeder validate-package C:\firmware\packages\warehouse-s3\devicebreeder-package.json
-```
-
-### Create a package from PlatformIO
-
-```bash
-devicebreeder create-package \
-  --project-dir C:\projects\warehouse-fw \
-  --name warehouse-s3
-```
-
-### Simple serial monitor
-
-```bash
-devicebreeder monitor --port COM9 --baud 115200
-# Linux/macOS example:
-# devicebreeder monitor --port /dev/ttyUSB0 --baud 115200
-```
-
-## Logo placement and branding
-
-DeviceBreeder tries to find a logo and favicon automatically. Preferred matches are:
-
-- `assets/logo.*`
-- `assets/favicon.*`
-- `static/logo.*`
-- `static/favicon.*`
-- `frontend/public/logo.*`
-- `frontend/public/favicon.*`
-- `logo.*` in repository root
-- `favicon.*` in repository root
-
-If none of those exist, it falls back to searching the project tree for files whose name contains `logo` or `favicon`.
-
-If no logo is found, the UI renders a placeholder badge instead of crashing.
-
-You can also set custom logo and favicon paths through the persisted settings file if needed.
-
-You can also set custom logo and favicon paths directly in the UI under `Runtime Settings`.
-
-## Logging
-
-Structured logs are emitted in JSON-like lines through Python logging for events such as:
-
-- package scans
-- package creation
-- serial monitor open and close
-- serial monitor errors
-
-The UI activity log also streams runtime events for:
-
-- package scan
-- package validation
-- package selection
-- device connect and disconnect
-- flash start, end, cancel, and mismatch warnings
-- serial monitor transitions
-
-## Development and verification
-
-Compile the Python modules:
-
-```bash
-python -m compileall devicebreeder tools tests
-```
-
-Run the built-in test suite:
-
-```bash
-python -m unittest discover -s tests -v
-```
-
-## Project structure
-
-```text
-DeviceBreeder/
-|-- devicebreeder/
-|   |-- app.py
-|   |-- config.py
-|   |-- coordinator.py
-|   |-- firmware.py
-|   |-- logging_utils.py
-|   |-- models.py
-|   |-- platformio_package.py
-|   |-- serial_monitor.py
-|   |-- state.py
-|   `-- static/
-|       |-- app.css (legacy fallback)
-|       |-- app.js (legacy fallback)
-|       |-- index.html (legacy fallback)
-|       `-- dist/ (built React app served by FastAPI)
-|           |-- index.html
-|           `-- assets/
-|               |-- *.css
-|               `-- *.js
-|-- frontend/
-|   |-- src/
-|   `-- package.json
-|-- tests/
-|   `-- test_firmware_parser.py
-|-- tools/
-|   |-- package_from_esptool_command.py
-|   `-- package_platformio_project.py
-|-- examples/
-|   `-- devicebreeder-package.json
-|-- pyproject.toml
-`-- README.md
-```
+DeviceBreeder is released under the [MIT license](LICENSE). The [Liquid Glass components](frontend/src/components/liquid-glass/LICENSE) and [bundled dashboard dependencies](docs/dashboard-notices.txt) retain their own licenses.

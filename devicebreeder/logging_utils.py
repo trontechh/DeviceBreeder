@@ -56,4 +56,3 @@ def configure_logging(level: int = logging.INFO) -> None:
     root.addHandler(handler)
     root.setLevel(level)
     configure_logging._configured = True
-

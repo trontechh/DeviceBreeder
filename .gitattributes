@@ -1,0 +1,6 @@
+*.sh text eol=lf
+*.bat text eol=crlf
+*.png binary
+*.ico binary
+*.rgba binary
+devicebreeder/static/dist/** text eol=lf

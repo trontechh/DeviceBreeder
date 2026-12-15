@@ -33,6 +33,7 @@ class PackageValidationResult:
     warnings: list[str] = field(default_factory=list)
     parts: list[FirmwarePart] = field(default_factory=list)
     metadata: dict[str, Any] = field(default_factory=dict)
+    merged_file: FirmwarePart | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -74,7 +75,7 @@ class PackageCatalogEntry:
 
 @dataclass(slots=True)
 class BrandingInfo:
-    company_name: str = "PrimivTech"
+    company_name: str = "DeviceBreeder"
     app_name: str = "DeviceBreeder"
     configured_logo_path: Path | None = None
     detected_logo_path: Path | None = None
@@ -148,6 +149,7 @@ class FirmwarePackage:
     parts: list[FirmwarePart] = field(default_factory=list)
     merged_file: FirmwarePart | None = None
     fingerprint: str = ""
+    application_only: bool = False
     validation_errors: list[str] = field(default_factory=list)
     validation_warnings: list[str] = field(default_factory=list)
     source_environment: str | None = None
@@ -185,6 +187,7 @@ class FirmwarePackage:
             "baud_rate": self.baud_rate,
             "before": self.before,
             "after": self.after,
+            "application_only": self.application_only,
             "erase_all": self.erase_all,
             "skip_flashed": self.skip_flashed,
             "extra_esptool_args": list(self.extra_esptool_args),
