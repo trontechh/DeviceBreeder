@@ -404,7 +404,8 @@ impl Ui {
             match result {
                 Ok(library) => {
                     ui.library = library;
-                    ui.flash_status.set_text("Firmware imported and selected. Auto-flash is off.");
+                    ui.flash_status
+                        .set_text("Firmware imported and selected. Auto-flash is off.");
                 }
                 Err(error) if error.is::<ChooseChip>() => {
                     ui.dialog_open = true;
@@ -771,7 +772,7 @@ impl Ui {
             "Clear device logs?",
         );
         prompt.set_secondary_text(Some(
-            "Clearing the logs allows previously logged devices to be flashed again.",
+            "Clearing the logs allows completed devices to be flashed again.",
         ));
         prompt.add_button("Cancel", gtk::ResponseType::Cancel);
         prompt.add_button("Clear logs", gtk::ResponseType::Accept);

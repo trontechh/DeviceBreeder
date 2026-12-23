@@ -1,4 +1,4 @@
-use crate::firmware::{Package, Record, Saved, Store, history_contains_mac, mac_key};
+use crate::firmware::{Package, Record, Saved, Store, has_completed_flash, mac_key};
 use anyhow::{Context, Result, bail, ensure};
 use espflash::{
     connection::{Connection, ResetAfterOperation, ResetBeforeOperation},
@@ -111,7 +111,8 @@ pub enum FlashEvent {
     Skipped,
 }
 
-pub const ALREADY_LOGGED: &str = "Device already in history. Clear logs to flash it again.";
+pub const ALREADY_LOGGED: &str =
+    "Device already flashed successfully. Clear logs to flash it again.";
 
 #[derive(Debug)]
 struct AlreadyLogged;
@@ -142,7 +143,7 @@ pub fn flash(store: Store, saved: Saved, port: Port, manual_boot: bool) -> Recei
         ));
         let result = (|| {
             let history = store.history()?;
-            if history_contains_mac(&history, record.mac.as_deref()) {
+            if has_completed_flash(&history, record.mac.as_deref()) {
                 bail!(AlreadyLogged);
             }
             let package = store.package(&saved)?;
@@ -260,7 +261,7 @@ fn write_package(
         record.mac.is_some(),
         "Could not identify the board's MAC address"
     );
-    if history_contains_mac(history, record.mac.as_deref()) {
+    if has_completed_flash(history, record.mac.as_deref()) {
         bail!(AlreadyLogged);
     }
     ensure!(

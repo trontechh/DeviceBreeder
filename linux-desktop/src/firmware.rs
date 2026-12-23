@@ -95,13 +95,13 @@ pub fn mac_key(mac: &str) -> Option<String> {
         .then_some(key)
 }
 
-pub fn history_contains_mac(history: &[Record], mac: Option<&str>) -> bool {
+pub fn has_completed_flash(history: &[Record], mac: Option<&str>) -> bool {
     let Some(key) = mac.and_then(mac_key) else {
         return false;
     };
-    history
-        .iter()
-        .any(|entry| entry.mac.as_deref().and_then(mac_key).as_ref() == Some(&key))
+    history.iter().any(|entry| {
+        entry.completed && entry.mac.as_deref().and_then(mac_key).as_ref() == Some(&key)
+    })
 }
 
 #[derive(Clone)]
@@ -340,7 +340,7 @@ impl Package {
         let baud = field(&["baud_rate", "baud"])
             .map(number)
             .transpose()?
-            .unwrap_or(115200);
+            .unwrap_or(921600);
         ensure!(
             (115200..=3000000).contains(&baud),
             "Unsupported flash baud rate"
@@ -690,8 +690,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn native_usb_skips_a_logged_board_before_opening_the_port_and_clear_releases_it() -> Result<()>
-    {
+    fn native_usb_retries_failures_and_only_skips_completed_boards() -> Result<()> {
         use crate::usb::{FlashEvent, Port, flash};
         use std::time::Duration;
 
@@ -707,7 +706,7 @@ mod tests {
             completed: false,
             detail: "Failed verification".into(),
         };
-        store.save_record(old)?;
+        store.save_record(old.clone())?;
         let port = Port {
             path: "/dev/does-not-exist".into(),
             usb: serialport::UsbPortInfo {
@@ -731,11 +730,32 @@ mod tests {
             events.recv_timeout(Duration::from_secs(2))?,
             FlashEvent::Progress(..)
         ));
+        // The missing test package must reach validation, not be skipped by MAC.
+        assert!(matches!(
+            events.recv_timeout(Duration::from_secs(2))?,
+            FlashEvent::Done(entry, Ok(_)) if !entry.completed && entry.package == saved.title()
+        ));
+        assert_eq!(store.history()?.len(), 2);
+        store.save_record(Record {
+            completed: true,
+            detail: "Verified".into(),
+            ..old.clone()
+        })?;
+        store.save_record(old)?;
+        let history = store.history()?;
+        assert!(has_completed_flash(&history, Some("90da72000001")));
+        assert!(!has_completed_flash(&history, Some("90da72000002")));
+        assert!(!has_completed_flash(&history, None));
+        let events = flash(store.clone(), saved.clone(), port.clone(), false);
+        assert!(matches!(
+            events.recv_timeout(Duration::from_secs(2))?,
+            FlashEvent::Progress(..)
+        ));
         assert!(matches!(
             events.recv_timeout(Duration::from_secs(2))?,
             FlashEvent::Skipped
         ));
-        assert_eq!(store.history()?.len(), 1);
+        assert_eq!(store.history()?.len(), 4);
 
         store.clear_history()?;
         assert!(Store { root: root.clone() }.history()?.is_empty());
@@ -771,6 +791,10 @@ mod tests {
             source.join(MANIFEST),
             r#"{"chip":"ESP32-S3 (QFN56)","images":[{"address":"0x10000","file":"images/app.bin"}]}"#,
         )?;
+        assert_eq!(Package::read(&source, None)?.baud, 921600);
+        let mut manifest: Value = serde_json::from_slice(&fs::read(source.join(MANIFEST))?)?;
+        manifest["baud_rate"] = 115200.into();
+        write_json(&source.join(MANIFEST), &manifest)?;
         let first = store.import(&source, store.library()?, None)?;
         let first_id = first.selected.unwrap();
         let second = store.import(&source, first, None)?;
@@ -792,6 +816,7 @@ mod tests {
         let saved = &store.library()?.packages[0];
         let package = store.package(saved)?;
         assert_eq!(package.family, Some(Family::Esp32s3));
+        assert_eq!(package.baud, 115200);
         assert_eq!(fs::read(&package.parts[0].file)?, image);
         assert_eq!(
             fs::read_to_string(
